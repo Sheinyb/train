@@ -19,7 +19,7 @@ if not exist models\denoise_scunet.onnx (
 
 echo === Abhaengigkeiten installieren ===
 pip uninstall -y onnxruntime >nul 2>&1
-pip install -r requirements-windows.txt pyinstaller || goto :error
+pip install -r requirements-windows.txt pyinstaller pytest || goto :error
 
 echo === Programm bauen ===
 pyinstaller raw_ki.spec --noconfirm || goto :error

@@ -1,75 +1,163 @@
-"""Command line batch mode:  RawKI.exe --cli FOTOS... -o AUSGABE"""
+"""Command line batch mode:  RawKI-cli.exe FOTOS/ORDNER ... [-o AUSGABE]
+
+Each photo uses its own settings from the GUI (sidecar file) if present,
+otherwise the chosen preset. Several instances (e.g. from the Explorer
+context menu) are processed one after another, not in parallel.
+"""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 import time
 from pathlib import Path
 
-from .pipeline import Processor, Settings
-from .raw_io import is_supported
+from .appdirs import data_dir, setup_logging
+from .pipeline import Processor
+from .raw_io import ImageLoadError, is_supported
+from .settings import BUILTIN_PRESETS, ExportOptions, PresetStore, SidecarStore, preset_settings
 
 
-def collect(inputs: list[str]) -> list[Path]:
+def collect(inputs: list[str], recursive: bool = False) -> list[Path]:
     files: list[Path] = []
     for item in inputs:
         p = Path(item)
         if p.is_dir():
-            files += sorted(f for f in p.iterdir() if f.is_file() and is_supported(f))
-        elif p.is_file():
+            it = p.rglob("*") if recursive else p.iterdir()
+            files += sorted((f for f in it if f.is_file() and is_supported(f) and "KI_JPG" not in f.parts),
+                            key=lambda f: str(f).lower())
+        elif p.is_file() and is_supported(p):
             files.append(p)
         else:
-            print(f"Nicht gefunden: {p}", file=sys.stderr)
-    return files
+            print(f"Übersprungen (nicht gefunden oder kein Foto): {p}", file=sys.stderr)
+    seen, out = set(), []
+    for f in files:
+        if f.resolve() not in seen:
+            seen.add(f.resolve())
+            out.append(f)
+    return out
+
+
+@contextlib.contextmanager
+def exclusive():
+    """Inter-process lock so parallel invocations run one after another."""
+    path = data_dir() / "cli.lock"
+    f = open(path, "a+")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            while True:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.5)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        f.close()
 
 
 def main(argv: list[str] | None = None) -> int:
-    d = Settings()
-    ap = argparse.ArgumentParser(prog="RawKI --cli", description="RAW-Fotos mit lokaler KI entrauschen und verbessern.")
+    setup_logging()
+    presets = PresetStore()
+    o = ExportOptions()
+    ap = argparse.ArgumentParser(prog="RawKI-cli", description="RAW-Fotos mit lokaler KI entrauschen und verbessern.")
     ap.add_argument("inputs", nargs="+", help="RAW-Dateien (.ARW) oder Ordner")
-    ap.add_argument("-o", "--output", default=None, help="Ausgabeordner (Standard: Unterordner 'KI_JPG')")
+    ap.add_argument("-o", "--output", default="", help="Ausgabeordner (Standard: Unterordner 'KI_JPG')")
+    ap.add_argument("-r", "--recursive", action="store_true", help="Unterordner einbeziehen")
+    ap.add_argument("-p", "--preset", default="Ausgewogen (Standard)",
+                    help="Preset für Fotos ohne eigene Einstellungen: " + ", ".join(presets.names()))
+    ap.add_argument("--ignore-sidecar", action="store_true", help="Einstellungen aus der App ignorieren")
     ap.add_argument("--no-denoise", action="store_true", help="nicht entrauschen")
-    ap.add_argument("--denoise-strength", type=float, default=d.denoise_strength)
-    ap.add_argument("--no-enhance", action="store_true", help="KI-Farbe/Kontrast aus")
-    ap.add_argument("--enhance-strength", type=float, default=d.enhance_strength)
-    ap.add_argument("--exposure", type=float, default=d.exposure, help="Belichtung in EV")
-    ap.add_argument("--local-contrast", type=float, default=d.local_contrast)
-    ap.add_argument("--vibrance", type=float, default=d.vibrance)
-    ap.add_argument("-q", "--quality", type=int, default=d.jpeg_quality)
+    ap.add_argument("--no-lens", action="store_true", help="keine Objektivkorrektur")
+    ap.add_argument("-f", "--format", choices=["JPG", "TIFF", "JPG+TIFF"], default=o.format)
+    ap.add_argument("-q", "--quality", type=int, default=o.jpeg_quality)
     ap.add_argument("--max-size", type=int, default=0, help="längste Seite in Pixel (0 = Original)")
-    ap.add_argument("--suffix", default=d.suffix)
-    ap.add_argument("--cpu", action="store_true", help="GPU nicht verwenden")
+    ap.add_argument("--name", default=o.name_template,
+                    help="Dateiname, Platzhalter {name} {date} {time} {camera} {lens} {iso} {n}")
+    ap.add_argument("--min-rating", type=int, default=0, help="nur Fotos mit mindestens N Sternen")
+    ap.add_argument("--cpu", action="store_true", help="Grafikkarte nicht verwenden")
+    ap.add_argument("--pause", action="store_true", help="Fenster am Ende offen lassen")
     a = ap.parse_args(argv)
+    try:
+        return _run(a, presets)
+    finally:
+        if a.pause:
+            with contextlib.suppress(Exception):
+                input("\nFertig – Enter drücken zum Schließen …")
 
-    s = Settings(denoise=not a.no_denoise, denoise_strength=a.denoise_strength,
-                 enhance=not a.no_enhance, enhance_strength=a.enhance_strength,
-                 exposure=a.exposure, local_contrast=a.local_contrast, vibrance=a.vibrance,
-                 jpeg_quality=a.quality, max_size=a.max_size, suffix=a.suffix, use_gpu=not a.cpu)
-    files = collect(a.inputs)
+
+def _run(a, presets: PresetStore) -> int:
+    values = presets.get(a.preset)
+    if values is None:
+        print(f"Unbekanntes Preset „{a.preset}“. Verfügbar: {', '.join(presets.names())}", file=sys.stderr)
+        values = BUILTIN_PRESETS["Ausgewogen (Standard)"]
+    default = preset_settings(values)
+    opts = ExportOptions(out_dir=a.output, name_template=a.name, format=a.format, jpeg_quality=a.quality,
+                         max_size=a.max_size, use_gpu=not a.cpu, min_rating=a.min_rating)
+    files = collect(a.inputs, a.recursive)
     if not files:
         print("Keine Fotos gefunden.", file=sys.stderr)
         return 1
+    sidecars = SidecarStore()
+    with exclusive():
+        proc = Processor(use_gpu=opts.use_gpu)
+        print(proc.model_status())
+        errors = done = 0
+        t_all = time.time()
+        for i, f in enumerate(files, 1):
+            state = sidecars.load(f, default)
+            if a.ignore_sidecar:
+                state.settings = default.copy()
+            s = state.settings
+            if a.no_denoise:
+                s.denoise = False
+            if a.no_lens:
+                s.lens_enabled = False
+            if state.rating < 0 or (a.min_rating and state.rating < a.min_rating):
+                print(f"[{i}/{len(files)}] {f.name}: übersprungen (Bewertung)")
+                continue
+            t0 = time.time()
+            last = [""]
 
-    proc = Processor(use_gpu=s.use_gpu)
-    print(proc.model_status())
-    if s.denoise:
-        print(f"Rechengerät: {proc.denoiser.device}")
-    errors = 0
-    for i, f in enumerate(files, 1):
-        out_dir = Path(a.output) if a.output else f.parent / "KI_JPG"
-        t0 = time.time()
-        last = [""]
+            def status(msg, frac, _i=i, _f=f):
+                line = f"\r[{_i}/{len(files)}] {_f.name}: {msg} {frac * 100:5.1f}%"
+                if line != last[0]:
+                    print(line.ljust(100), end="", flush=True)
+                    last[0] = line
 
-        def status(msg, frac, _i=i):
-            line = f"\r[{_i}/{len(files)}] {f.name}: {msg} {frac * 100:5.1f}%"
-            if line != last[0]:
-                print(line, end="", flush=True)
-                last[0] = line
-
-        try:
-            dest = proc.process_file(f, out_dir, s, status)
-            print(f"\r[{i}/{len(files)}] {f.name} -> {dest}  ({time.time() - t0:.1f} s)" + " " * 20)
-        except Exception as e:  # keep going with the next photo
-            errors += 1
-            print(f"\r[{i}/{len(files)}] {f.name}: FEHLER {e}" + " " * 20, file=sys.stderr)
+            try:
+                out = proc.export_file(f, s, opts, i, status, rating=state.rating)
+                state.exported = str(out[0])
+                sidecars.save(f, state)
+                done += 1
+                print(f"\r[{i}/{len(files)}] {f.name} -> {out[0]}  ({time.time() - t0:.1f} s)".ljust(100))
+            except ImageLoadError as e:
+                errors += 1
+                print(f"\r[{i}/{len(files)}] FEHLER: {e}".ljust(100), file=sys.stderr)
+            except KeyboardInterrupt:
+                print("\nAbgebrochen.")
+                return 130
+            except Exception as e:  # keep going with the next photo
+                errors += 1
+                print(f"\r[{i}/{len(files)}] {f.name}: FEHLER {type(e).__name__}: {e}".ljust(100), file=sys.stderr)
+        print(f"\n{done} exportiert, {errors} Fehler, {time.time() - t_all:.0f} s")
     return 1 if errors else 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

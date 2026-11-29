@@ -1,6 +1,7 @@
 """AI denoising with SCUNet (ONNX), processed in overlapping tiles."""
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Callable
 
@@ -8,6 +9,8 @@ import cv2
 import numpy as np
 
 from .models import create_session, describe_device
+
+log = logging.getLogger(__name__)
 
 ProgressFn = Callable[[float], None]
 
@@ -24,15 +27,32 @@ class AIDenoiser:
     """
 
     def __init__(self, model_path, use_gpu: bool = True, overlap: int = 32):
+        self.model_path = model_path
         self.session = create_session(model_path, use_gpu)
         self.input_name = self.session.get_inputs()[0].name
         shape = self.session.get_inputs()[0].shape
         self.tile = int(shape[2]) if isinstance(shape[2], int) else 256
         self.overlap = overlap
         self.device = describe_device(self.session)
+        # GPU sessions must not run concurrently (preview + export).
+        self._lock = threading.Lock()
+
+    def _run(self, tile: np.ndarray) -> np.ndarray:
+        with self._lock:
+            try:
+                return self.session.run(None, {self.input_name: tile})[0][0]
+            except Exception as e:
+                if self.device == "CPU":
+                    raise
+                # GPU driver problems / out of GPU memory: continue on the CPU.
+                log.warning("GPU-Berechnung fehlgeschlagen (%s) – weiter mit CPU", e)
+                self.session = create_session(self.model_path, use_gpu=False)
+                self.device = "CPU (GPU-Fehler)"
+                return self.session.run(None, {self.input_name: tile})[0][0]
 
     def __call__(self, img: np.ndarray, progress: ProgressFn | None = None,
                  cancel: threading.Event | None = None) -> np.ndarray:
+        img = np.ascontiguousarray(img, dtype=np.float32)
         h, w = img.shape[:2]
         t, o = self.tile, self.overlap
         step = t - 2 * o
@@ -41,7 +61,8 @@ class AIDenoiser:
         nx = max(1, -(-w // step))
         pad_b = ny * step - h + o
         pad_r = nx * step - w + o
-        padded = cv2.copyMakeBorder(img, o, pad_b, o, pad_r, cv2.BORDER_REFLECT_101)
+        mode = cv2.BORDER_REFLECT_101 if min(h, w) > 1 else cv2.BORDER_REPLICATE
+        padded = cv2.copyMakeBorder(img, o, pad_b, o, pad_r, mode)
         x = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32)
         out = np.empty((3, ny * step, nx * step), dtype=np.float32)
         total = ny * nx
@@ -51,8 +72,8 @@ class AIDenoiser:
                 if cancel is not None and cancel.is_set():
                     raise Cancelled()
                 y0, x0 = iy * step, ix * step
-                tile = x[:, :, y0:y0 + t, x0:x0 + t]
-                res = self.session.run(None, {self.input_name: tile})[0][0]
+                tile = np.ascontiguousarray(x[:, :, y0:y0 + t, x0:x0 + t])
+                res = self._run(tile)
                 out[:, y0:y0 + step, x0:x0 + step] = res[:, o:o + step, o:o + step]
                 done += 1
                 if progress:

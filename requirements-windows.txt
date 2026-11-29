@@ -5,3 +5,4 @@ opencv-python-headless>=4.9
 pillow>=10.0
 onnxruntime-directml>=1.17
 PySide6-Essentials>=6.6
+tifffile>=2023.1

@@ -1,0 +1,390 @@
+"""Reusable widgets: value sliders, collapsible sections, histogram, image view."""
+from __future__ import annotations
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+                               QVBoxLayout, QWidget)
+
+from ..geometry import ASPECTS
+from . import theme
+
+
+def to_qimage(arr: np.ndarray) -> QImage:
+    """float 0..1 or uint8 RGB array -> QImage (deep copy, thread safe)."""
+    if arr.dtype != np.uint8:
+        arr = (np.clip(arr, 0, 1) * 255 + 0.5).astype(np.uint8)
+    arr = np.ascontiguousarray(arr)
+    h, w = arr.shape[:2]
+    return QImage(arr.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+
+
+class ValueSlider(QWidget):
+    """Label + slider + value; double-click resets to the default.
+
+    ``valueChanged(float)`` while dragging, ``committed()`` once the user is
+    done (release, click, keyboard) – used for undo steps.
+    """
+    valueChanged = Signal(float)
+    committed = Signal()
+
+    def __init__(self, label: str, lo: float, hi: float, default: float, step: float = 0.01,
+                 fmt=lambda v: f"{v:.2f}", tooltip: str = ""):
+        super().__init__()
+        self._step, self._default, self._fmt = step, default, fmt
+        self.label = QLabel(label)
+        self.label.setMinimumWidth(92)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setMinimumWidth(80)
+        self.slider.setRange(round(lo / step), round(hi / step))
+        self.slider.setValue(round(default / step))
+        self.slider.setPageStep(max(1, round((hi - lo) / step / 20)))
+        self.value_label = QLabel()
+        self.value_label.setObjectName("dim")
+        self.value_label.setMinimumWidth(64)
+        self.value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.addWidget(self.label)
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.value_label)
+        if tooltip:
+            self.setToolTip(tooltip + "\nDoppelklick: zurücksetzen")
+        self.slider.valueChanged.connect(self._changed)
+        self.slider.sliderReleased.connect(self.committed)
+        self.slider.actionTriggered.connect(lambda a: None if self.slider.isSliderDown() else self._later_commit())
+        self._update_label()
+
+    def _later_commit(self):
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, self.committed.emit)
+
+    def _changed(self, _):
+        self._update_label()
+        self.valueChanged.emit(self.value())
+
+    def _update_label(self):
+        self.value_label.setText(self._fmt(self.value()))
+
+    def value(self) -> float:
+        return self.slider.value() * self._step
+
+    def setValue(self, v: float, emit: bool = False):
+        old = self.slider.blockSignals(not emit)
+        self.slider.setValue(round(v / self._step))
+        self.slider.blockSignals(old)
+        self._update_label()
+
+    def mouseDoubleClickEvent(self, e):
+        self.setValue(self._default, emit=True)
+        self.committed.emit()
+
+
+class Section(QWidget):
+    """Collapsible panel section."""
+
+    def __init__(self, title: str, expanded: bool = True):
+        super().__init__()
+        self.button = QPushButton()
+        self.button.setObjectName("section")
+        self.button.setCheckable(True)
+        self.button.setChecked(expanded)
+        self.button.setCursor(Qt.PointingHandCursor)
+        self._title = title
+        self.body = QWidget()
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(6, 4, 4, 8)
+        self.body_layout.setSpacing(2)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.button)
+        lay.addWidget(self.body)
+        self.button.toggled.connect(self._toggle)
+        self._toggle(expanded)
+
+    def _toggle(self, on):
+        self.button.setText(("▾  " if on else "▸  ") + self._title)
+        self.body.setVisible(on)
+
+    def add(self, w):
+        self.body_layout.addWidget(w)
+        return w
+
+    def add_layout(self, lay):
+        self.body_layout.addLayout(lay)
+        return lay
+
+
+class Histogram(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(90)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._h = None
+        self._clip = (0.0, 0.0)
+
+    def sizeHint(self):
+        return QSize(260, 96)
+
+    def set_data(self, hist, clip=(0.0, 0.0)):
+        self._h, self._clip = hist, clip
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect().adjusted(0, 0, -1, -1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.PANEL2))
+        p.drawRoundedRect(r, 6, 6)
+        if self._h is None:
+            return
+        h = self._h
+        peak = max(float(np.percentile(h[:, 2:-2], 99.5)) if h.shape[1] > 4 else 1.0, 1e-9)
+        colors = [QColor(230, 80, 80, 110), QColor(90, 200, 90, 110), QColor(90, 140, 240, 110),
+                  QColor(220, 220, 220, 90)]
+        p.setCompositionMode(QPainter.CompositionMode_Plus)
+        for ch in range(h.shape[0]):
+            path = QPainterPath(QPointF(r.left(), r.bottom()))
+            n = h.shape[1]
+            for i in range(n):
+                x = r.left() + r.width() * i / (n - 1)
+                y = r.bottom() - min(1.0, h[ch, i] / peak) * (r.height() - 4)
+                path.lineTo(x, y)
+            path.lineTo(r.right(), r.bottom())
+            path.closeSubpath()
+            p.setBrush(colors[ch])
+            p.drawPath(path)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        # clipping warnings
+        for frac, x in ((self._clip[0], r.left() + 3), (self._clip[1], r.right() - 9)):
+            if frac > 0.002:
+                p.setBrush(QColor(theme.ACCENT))
+                p.drawEllipse(QRectF(x, r.top() + 4, 6, 6))
+
+
+def histogram(img: np.ndarray) -> tuple[np.ndarray, tuple[float, float]]:
+    small = img[::4, ::4] if img.shape[0] * img.shape[1] > 400_000 else img
+    u8 = (np.clip(small, 0, 1) * 255).astype(np.uint8).reshape(-1, 3)
+    lum = (0.2126 * u8[:, 0] + 0.7152 * u8[:, 1] + 0.0722 * u8[:, 2]).astype(np.uint8)
+    hs = [np.bincount(u8[:, c], minlength=256) for c in range(3)] + [np.bincount(lum, minlength=256)]
+    h = np.sqrt(np.array(hs, np.float32))  # sqrt scale: easier to read
+    n = max(1, lum.size)
+    return h, (float((u8.max(1) <= 1).sum()) / n, float((u8.max(1) >= 254).sum()) / n)
+
+
+class ImageView(QWidget):
+    """Shows an image scaled to fit.
+
+    Modes: normal (click -> ``clicked``), crop editing (drag a rectangle,
+    move it or resize it at the corners), pipette (click -> ``picked``).
+    """
+    clicked = Signal(float, float)
+    picked = Signal(float, float)
+    cropChanged = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self._img: QImage | None = None
+        self._text = ""
+        self._marker = None
+        self.mode = "normal"
+        self.crop = None            # normalised (x, y, w, h)
+        self.aspect = None          # ratio w/h in pixels or None
+        self._drag = None
+        self.setMinimumSize(320, 240)
+        self.setMouseTracking(True)
+        self.label = ""
+
+    def set_image(self, img: QImage | None, marker=None):
+        self._img, self._marker = img, marker
+        self.update()
+
+    def set_text(self, text: str):
+        self._text = text
+        self._img = None
+        self.update()
+
+    def set_mode(self, mode: str):
+        self.mode = mode
+        self.setCursor(Qt.CrossCursor if mode in ("pipette", "crop") else Qt.ArrowCursor)
+        self.update()
+
+    def set_aspect(self, name: str):
+        r = ASPECTS.get(name)
+        if r == "orig" and self._img is not None:
+            r = self._img.width() / max(1, self._img.height())
+        self.aspect = r if isinstance(r, float) else None
+
+    def target(self) -> QRectF | None:
+        if self._img is None or self._img.width() == 0:
+            return None
+        w, h = self._img.width(), self._img.height()
+        s = min((self.width() - 16) / w, (self.height() - 16) / h)
+        return QRectF((self.width() - w * s) / 2, (self.height() - h * s) / 2, w * s, h * s)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.BG))
+        t = self.target()
+        if t is None:
+            p.setPen(QColor(theme.TEXT_DIM))
+            p.drawText(self.rect().adjusted(20, 20, -20, -20), Qt.AlignCenter | Qt.TextWordWrap, self._text)
+            return
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(t, self._img)
+        if self.label:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            fm = p.fontMetrics()
+            br = QRectF(t.left() + 8, t.top() + 8, fm.horizontalAdvance(self.label) + 16, fm.height() + 8)
+            p.drawRoundedRect(br, 4, 4)
+            p.setPen(QColor(theme.TEXT))
+            p.drawText(br, Qt.AlignCenter, self.label)
+        if self.mode == "crop" and self.crop:
+            x, y, w, h = self.crop
+            cr = QRectF(t.x() + x * t.width(), t.y() + y * t.height(), w * t.width(), h * t.height())
+            shade = QPainterPath()
+            shade.addRect(t)
+            inner = QPainterPath()
+            inner.addRect(cr)
+            p.fillPath(shade.subtracted(inner), QColor(0, 0, 0, 140))
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+            for i in (1, 2):  # rule of thirds
+                p.drawLine(QPointF(cr.left() + cr.width() * i / 3, cr.top()),
+                           QPointF(cr.left() + cr.width() * i / 3, cr.bottom()))
+                p.drawLine(QPointF(cr.left(), cr.top() + cr.height() * i / 3),
+                           QPointF(cr.right(), cr.top() + cr.height() * i / 3))
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(cr)
+            p.setBrush(QColor(theme.ACCENT))
+            for c in (cr.topLeft(), cr.topRight(), cr.bottomLeft(), cr.bottomRight()):
+                p.drawRect(QRectF(c.x() - 5, c.y() - 5, 10, 10))
+        elif self._marker:
+            mx, my, mw, mh = self._marker
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(t.x() + (mx - mw / 2) * t.width(), t.y() + (my - mh / 2) * t.height(),
+                              mw * t.width(), mh * t.height()))
+
+    def _rel(self, pos) -> tuple[float, float] | None:
+        t = self.target()
+        if t is None:
+            return None
+        return ((pos.x() - t.x()) / t.width(), (pos.y() - t.y()) / t.height())
+
+    def mousePressEvent(self, e):
+        rel = self._rel(e.position())
+        if rel is None or e.button() != Qt.LeftButton:
+            return
+        x, y = rel
+        if self.mode == "pipette":
+            if 0 <= x <= 1 and 0 <= y <= 1:
+                self.picked.emit(x, y)
+            return
+        if self.mode != "crop":
+            if 0 <= x <= 1 and 0 <= y <= 1:
+                self.clicked.emit(x, y)
+            return
+        x, y = min(max(x, 0), 1), min(max(y, 0), 1)
+        c = self.crop or (0, 0, 1, 1)
+        corners = {"tl": (c[0], c[1]), "tr": (c[0] + c[2], c[1]), "bl": (c[0], c[1] + c[3]),
+                   "br": (c[0] + c[2], c[1] + c[3])}
+        t = self.target()
+        for name, (cx, cy) in corners.items():
+            if abs((cx - x) * t.width()) < 12 and abs((cy - y) * t.height()) < 12:
+                opp = {"tl": "br", "tr": "bl", "bl": "tr", "br": "tl"}[name]
+                self._drag = ("resize", corners[opp])
+                return
+        if c[0] <= x <= c[0] + c[2] and c[1] <= y <= c[1] + c[3] and self.crop:
+            self._drag = ("move", (x - c[0], y - c[1]))
+        else:
+            self._drag = ("resize", (x, y))
+
+    def mouseMoveEvent(self, e):
+        rel = self._rel(e.position())
+        if self.mode == "crop" and rel is not None and self._drag is None:
+            c = self.crop or (0, 0, 1, 1)
+            t = self.target()
+            near = any(abs((cx - rel[0]) * t.width()) < 12 and abs((cy - rel[1]) * t.height()) < 12
+                       for cx, cy in ((c[0], c[1]), (c[0] + c[2], c[1]), (c[0], c[1] + c[3]),
+                                      (c[0] + c[2], c[1] + c[3])))
+            inside = c[0] <= rel[0] <= c[0] + c[2] and c[1] <= rel[1] <= c[1] + c[3]
+            self.setCursor(Qt.SizeAllCursor if near else Qt.OpenHandCursor if inside else Qt.CrossCursor)
+        if self._drag is None or rel is None:
+            return
+        x, y = min(max(rel[0], 0), 1), min(max(rel[1], 0), 1)
+        kind, ref = self._drag
+        if kind == "move":
+            c = self.crop
+            nx = min(max(x - ref[0], 0), 1 - c[2])
+            ny = min(max(y - ref[1], 0), 1 - c[3])
+            self.crop = (nx, ny, c[2], c[3])
+        else:
+            ax, ay = ref
+            w, h = abs(x - ax), abs(y - ay)
+            if self.aspect and self._img is not None:
+                # ratio in normalised units
+                r = self.aspect * self._img.height() / self._img.width()
+                if w / max(h, 1e-6) > r:
+                    w = h * r
+                else:
+                    h = w / r
+                w = min(w, ax if x < ax else 1 - ax)
+                h = min(h, ay if y < ay else 1 - ay)
+                if w / max(h, 1e-6) > r:
+                    w = h * r
+                else:
+                    h = w / r
+            nx = ax - w if x < ax else ax
+            ny = ay - h if y < ay else ay
+            self.crop = (nx, ny, w, h)
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if self._drag is not None:
+            self._drag = None
+            if self.crop and (self.crop[2] < 0.02 or self.crop[3] < 0.02):
+                self.crop = None
+            self.cropChanged.emit(self.crop)
+            self.update()
+
+
+class Notice(QFrame):
+    """Dismissable notification bar with an action button."""
+    accepted = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("notice")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 6, 6, 6)
+        self.text = QLabel()
+        self.button = QPushButton()
+        self.button.setObjectName("accent")
+        close = QPushButton("✕")
+        close.setObjectName("flat")
+        lay.addWidget(self.text, 1)
+        lay.addWidget(self.button)
+        lay.addWidget(close)
+        self.button.clicked.connect(lambda: (self.hide(), self.accepted.emit()))
+        close.clicked.connect(self.hide)
+        self.hide()
+
+    def show_message(self, text: str, button: str):
+        self.text.setText(text)
+        self.button.setText(button)
+        self.show()
+
+
+def busy_cursor(on: bool):
+    from PySide6.QtWidgets import QApplication
+
+    if on:
+        QApplication.setOverrideCursor(QCursor(Qt.BusyCursor))
+    else:
+        QApplication.restoreOverrideCursor()

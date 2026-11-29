@@ -66,16 +66,6 @@ def apply_lut(img: np.ndarray, lut: np.ndarray, chunk: int = 1 << 20) -> np.ndar
 # Manual fine tuning (applied after the AI step)
 # --------------------------------------------------------------------------
 
-def adjust_exposure(img: np.ndarray, ev: float) -> np.ndarray:
-    if abs(ev) < 1e-3:
-        return img
-    # Work in linear light so that the change looks like a real exposure.
-    lin = srgb_to_linear(img) * np.float32(2.0 ** ev)
-    # Soft shoulder instead of hard clipping of bright areas.
-    lin = np.where(lin > 0.8, 0.8 + 0.2 * np.tanh((lin - 0.8) / 0.2), lin)
-    return linear_to_srgb(lin)
-
-
 def local_contrast(img: np.ndarray, amount: float, ref_size: int | None = None) -> np.ndarray:
     """Clarity: boosts mid-size detail of the lightness (Lab L channel).
 
@@ -109,13 +99,3 @@ def vibrance(img: np.ndarray, amount: float) -> np.ndarray:
     gain = np.float32(amount) * (1.0 - s) * (1.0 - 0.5 * skin)
     hsv[..., 1] = np.clip(s * (1.0 + gain), 0.0, 1.0)
     return np.clip(cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB), 0.0, 1.0)
-
-
-def srgb_to_linear(x: np.ndarray) -> np.ndarray:
-    x = np.clip(x, 0.0, 1.0)
-    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
-
-
-def linear_to_srgb(x: np.ndarray) -> np.ndarray:
-    x = np.clip(x, 0.0, 1.0)
-    return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055).astype(np.float32)

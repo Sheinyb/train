@@ -1,83 +1,102 @@
 # RAW KI – Sony-Alpha-RAWs mit lokaler KI entrauschen und verbessern
 
-Windows-Programm für RAW-Fotos (z. B. **Sony α6700, `.ARW`**):
+Windows-Programm für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`). Alles läuft lokal auf dem PC, es wird kein Foto hochgeladen. Wenn vorhanden, nutzt RAW KI die Grafikkarte (DirectML: NVIDIA, AMD und Intel).
 
-1. **RAW entwickeln**: LibRaw/rawpy, Weißabgleich aus der Kamera, AHD-Demosaicing, 16 Bit.
-2. **KI-Entrauschen**: [SCUNet](https://github.com/cszn/SCUNet), ein neuronales Netz, das auf *echtes* Kamerarauschen trainiert ist. Es entfernt Luminanz- und Farbrauschen und erhält dabei die Details.
-3. **KI-Farben & Kontrast**: [Image-Adaptive 3D-LUT](https://github.com/HuiZeng/Image-Adaptive-3DLUT). Ein kleines Netz analysiert jedes Foto und erzeugt dafür eine eigene Farb- und Tonwert-Tabelle. Trainiert wurde es auf den Bearbeitungen eines Profi-Retuscheurs (MIT-Adobe FiveK).
-4. **Feinabstimmung** nach Geschmack: Belichtung, lokaler Kontrast (Klarheit), Dynamik.
-5. **JPG-Export** mit sRGB-Profil und EXIF-Daten der Kamera (Datum, Objektiv, ISO …).
+## Funktionen
 
-**Alles läuft lokal** auf dem PC, es wird kein Foto hochgeladen. Wenn vorhanden, nutzt das Programm die Grafikkarte über DirectML (NVIDIA, AMD, Intel).
+**Bildbearbeitung**
+- **KI-Entrauschen** mit [SCUNet](https://github.com/cszn/SCUNet), einem Netz, das auf echtes Kamerarauschen trainiert ist. Die Stärke ist einstellbar.
+- **KI-Farben & Kontrast** mit [Image-Adaptive 3D-LUT](https://github.com/HuiZeng/Image-Adaptive-3DLUT). Die KI berechnet für jedes Foto einen eigenen Look nach dem Vorbild eines Profi-Retuscheurs.
+- **Automatische Objektivkorrektur** für Verzeichnung, Farbsäume (CA) und Vignettierung:
+  1. Sony-Kameras speichern die Korrekturdaten des angesetzten Objektivs in jeder ARW-Datei. RAW KI liest sie aus und funktioniert damit für alle Sony-E-Objektive und praktisch alle Autofokus-Objektive anderer Hersteller (Sigma, Tamron, Samyang, Viltrox, Zeiss …).
+  2. Fehlen diese Daten, sucht RAW KI das Objektiv in der lensfun-Datenbank (145 E-Mount-Objektive).
+- **Weißabgleich** über Temperatur und Tönung oder per **Pipette**, dazu **Belichtung**, **Klarheit**, **Dynamik** und **Sättigung** (bis Schwarzweiß).
+- **Drehen** in 90°-Schritten, **Begradigen** und **Zuschneiden** mit Seitenverhältnissen und Drittel-Raster.
 
-## Installation (fertige .exe)
+**Komfort**
+- **Galerie** mit Miniaturen, **Sternen** (1–5), **Ablehnen** (X), Filtern, Suche und Sortierung.
+- **Einstellungen pro Foto**: Sie werden automatisch neben dem RAW als `*.rawki.json` gespeichert. Auf schreibgeschützten Karten landen sie im App-Datenordner.
+- **Rückgängig/Wiederholen** in beliebig vielen Schritten.
+- **Presets**: Natürlich, Kräftig, High-ISO/Nacht, Landschaft, Porträt, Schwarzweiß und eigene. Ein Preset lässt sich als Standard für neue Fotos festlegen.
+- **Stapelverarbeitung**: Einstellungen kopieren und einfügen (wahlweise nur Entrauschen, Look, Weißabgleich, Objektiv oder Zuschnitt), auf mehrere markierte Fotos übertragen und Presets auf eine Auswahl anwenden.
+- **Export** als JPG (mit EXIF und sRGB-Profil), 16-Bit-TIFF oder beides. Dazu kommen eine optionale Web-Kopie, ein Dateinamen-Schema (`{date}_{name}` …) und ein Filter nach Bewertung. Der Export läuft im Hintergrund weiter, während du bearbeitest.
+- **SD-Karten-Import**: Eingesteckte Karten werden erkannt, neue Fotos in Datumsordner kopiert und Duplikate übersprungen.
+- **Ordner überwachen**: Neue Dateien erscheinen automatisch in der Galerie. Dazu gibt es *Zuletzt geöffnet* und eine Wiederherstellung der letzten Sitzung.
+- **Windows-Integration**: Installer mit Startmenü- und Desktop-Symbol, Explorer-Rechtsklick *„In RAW KI öffnen“* und *„Mit RAW KI als JPG exportieren“*.
 
-1. Auf GitHub unter **Actions → Windows-Build** den neuesten erfolgreichen Lauf öffnen und unten das Artefakt **RawKI-windows** herunterladen.
-   Bei einem Release (Tag `v…`) liegt dort auch `RawKI-windows.zip`.
-2. ZIP entpacken, z. B. nach `C:\Programme\RawKI`.
-3. **`RawKI.exe`** starten. Windows SmartScreen meldet eventuell „Unbekannter Herausgeber“: *Weitere Informationen → Trotzdem ausführen*.
+## Installation
+
+1. Auf GitHub unter **Actions → Windows-Build** den neuesten erfolgreichen Lauf öffnen. Unten gibt es zwei Downloads:
+   - **RawKI-Setup**: Installer, empfohlen.
+   - **RawKI-portable**: Ordner zum Entpacken, ohne Installation.
+   
+   Bei einem Release (Tag `v…`) liegen beide Dateien unter *Releases*.
+2. Setup ausführen. Windows SmartScreen meldet eventuell „Unbekannter Herausgeber“: *Weitere Informationen → Trotzdem ausführen*.
 
 ## Bedienung
 
-| | |
+| Taste | Funktion |
 |---|---|
-| **Fotos hinzufügen** | *Fotos …*, *Ordner …* oder Dateien bzw. Ordner per Drag & Drop ins Fenster ziehen |
-| **Vorschau** | Foto in der Liste anklicken. Die KI-Entrauschung der Vorschau läuft im Hintergrund. |
-| **Rauschen beurteilen** | Ins Bild klicken: Die **100 %-Ansicht** zeigt diese Stelle in voller Auflösung. |
-| **Vergleich** | *Vorher* gedrückt halten oder *Vorher/Nachher nebeneinander* einschalten |
-| **Export** | *Ausgewählte exportieren* oder *Alle exportieren*. Ohne Zielordner landen die JPGs im Unterordner `KI_JPG` neben den RAWs. |
+| **G / E** | Galerie / Bearbeiten |
+| **← →** | Vorheriges / nächstes Foto |
+| **1–5, 0, X** | Sterne, Bewertung entfernen, Ablehnen |
+| **Z** | 100 %-Ansicht (vorher ins Bild klicken, um die Stelle zu wählen) |
+| **B** (halten) | Vorher-Ansicht |
+| **C / W** | Zuschneiden / Pipette |
+| **Strg+Z / Strg+Y** | Rückgängig / Wiederholen |
+| **Strg+Umschalt+C / V** | Einstellungen kopieren / einfügen |
+| **Strg+E / Strg+I** | Exportieren / Speicherkarte importieren |
 
-Alle Regler gelten für den gesamten Export, und die Einstellungen bleiben gespeichert.
+Ein Doppelklick auf einen Regler setzt ihn zurück. Ein Rechtsklick in der Galerie öffnet das Menü für Stapelfunktionen.
 
 ### Geschwindigkeit
 
-Eine α6700-Aufnahme hat 26 Megapixel. Die KI-Entrauschung ist rechenintensiv:
+Eine α6700-Aufnahme hat 26 Megapixel. Das KI-Entrauschen dauert mit Grafikkarte je nach GPU etwa 10–60 s pro Foto, nur mit der CPU mehrere Minuten. Wählst du beim Export eine kleinere Größe (z. B. 4000 px), wird *vor* dem Entrauschen verkleinert. Das ist 2–4× schneller. Bei Fotos mit niedrigem ISO lohnt es sich auch, das Entrauschen abzuschalten.
 
-* **mit Grafikkarte (DirectML)**: je nach GPU etwa 10–60 s pro Foto
-* **nur CPU**: mehrere Minuten pro Foto
-
-Tipp: Unter *Größe* z. B. **4000 px** oder **3000 px** wählen. Das Bild wird dann *vor* dem Entrauschen verkleinert, was 2–4× schneller ist und für Bildschirm, Web und Abzüge bis 30×45 cm reicht.
-
-### Stapelverarbeitung per Kommandozeile
+### Kommandozeile
 
 ```bat
-RawKI-cli.exe D:\Fotos\2024-Urlaub -o D:\Fotos\JPG --max-size 4000
+RawKI-cli.exe D:\Fotos\Urlaub -o D:\Fotos\JPG --max-size 4000 -p "Landschaft"
+RawKI-cli.exe D:\Fotos -r --min-rating 3 -f JPG+TIFF --name "{date}_{name}"
 RawKI-cli.exe --help
 ```
 
+Fotos, die in der App bearbeitet wurden, werden mit ihren eigenen Einstellungen exportiert.
+
 ## Selbst bauen
 
-Voraussetzung: Python 3.11 oder 3.12 von python.org.
+Voraussetzung ist Python 3.11 oder 3.12 von python.org. Danach `build_windows.bat` ausführen. Das Skript lädt die KI-Gewichte, konvertiert sie nach ONNX und baut `dist\RawKI\RawKI.exe`. Den Installer erzeugt `iscc installer\rawki.iss` (Inno Setup 6).
 
-```bat
-build_windows.bat
-```
-
-Das Skript lädt die vortrainierten KI-Gewichte, konvertiert sie nach ONNX (`tools/export_models.py`), installiert alles in `.venv` und baut `dist\RawKI\RawKI.exe`. `start_windows.bat` startet das Programm danach direkt aus dem Quellcode.
-
-Unter Linux/macOS (CPU):
+Unter Linux/macOS (nur CPU):
 
 ```bash
 pip install torch einops onnx && python tools/export_models.py
-pip install -r requirements.txt
-python run_raw_ki.py
+pip install -r requirements.txt && python run_raw_ki.py
 ```
+
+Tests: `python -m pytest`. Mit `RAW_KI_TEST_ARW=pfad/zu/foto.ARW` läuft zusätzlich ein Test mit einer echten RAW-Datei.
 
 ## Aufbau
 
 ```
-raw_ki/raw_io.py     RAW lesen (rawpy), JPG schreiben (Pillow, sRGB-ICC, EXIF)
-raw_ki/denoise.py    KI-Entrauschen in überlappenden Kacheln (ONNX Runtime)
-raw_ki/enhance.py    KI-3D-LUT, Belichtung, lokaler Kontrast, Dynamik
-raw_ki/pipeline.py   Gesamter Ablauf und Einstellungen
-raw_ki/gui.py        Programmfenster (PySide6/Qt)
-raw_ki/cli.py        Kommandozeile
-tools/               Modell-Export nach ONNX (nur zum Bauen)
+raw_ki/raw_io.py       RAW lesen (rawpy/LibRaw), Miniaturen, JPG/TIFF schreiben (atomar)
+raw_ki/metadata.py     EXIF + eingebettete Sony-Objektivkorrektur lesen
+raw_ki/lens.py         Objektivprofile (Sony eingebettet, lensfun)
+raw_ki/geometry.py     Verzeichnung, CA, Begradigen, Zuschnitt in einem Schritt
+raw_ki/denoise.py      KI-Entrauschen in Kacheln (ONNX Runtime, GPU mit CPU-Fallback)
+raw_ki/enhance.py      KI-3D-LUT, Klarheit, Dynamik
+raw_ki/pipeline.py     Gesamter Ablauf und Export
+raw_ki/settings.py     Einstellungen pro Foto, Presets, Sidecar-Dateien
+raw_ki/importer.py     Speicherkarten-Import
+raw_ki/gui/            Oberfläche (PySide6): Galerie, Bearbeiten, Dialoge
+installer/rawki.iss    Windows-Installer
 ```
 
-## Lizenzen der KI-Modelle
+Protokoll und Programmdaten liegen unter `%LOCALAPPDATA%\RawKI` (*Hilfe → Protokolldatei öffnen*).
 
-* SCUNet: © Kai Zhang et al., Apache License 2.0
-* Image-Adaptive-3DLUT: © Hui Zeng et al., Apache License 2.0
+## Lizenzen
 
-Die Netzarchitekturen in `tools/arch/` sind angepasste Fassungen aus diesen Projekten.
+- SCUNet: © Kai Zhang et al., Apache 2.0
+- Image-Adaptive-3DLUT: © Hui Zeng et al., Apache 2.0
+- lensfun-Objektivdatenbank (`raw_ki/data/lensfun`): CC BY-SA 3.0
+- Die eingebetteten Sony-Korrekturdaten werden nach dem Verfahren von darktable ausgewertet.

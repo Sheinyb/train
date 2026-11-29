@@ -4,7 +4,8 @@ import pytest
 from raw_ki import enhance
 from raw_ki.denoise import ClassicDenoiser, estimate_noise
 from raw_ki.models import DENOISE_MODEL, ENHANCE_MODEL, model_path
-from raw_ki.pipeline import Processor, Settings, resize_max
+from raw_ki.pipeline import Processor, resize_max
+from raw_ki.settings import Settings
 from raw_ki.raw_io import load_image, save_jpeg
 
 
@@ -81,5 +82,5 @@ def test_resize_max():
 
 
 def test_settings_roundtrip():
-    s = Settings(denoise_strength=0.4, max_size=2048, use_gpu=False)
-    assert Settings.from_dict({k: str(v) for k, v in s.to_dict().items() if not isinstance(v, bool)}).max_size == 2048
+    s = Settings(denoise_strength=0.4, crop=(0.1, 0.1, 0.5, 0.5), rotate90=2)
+    assert Settings.from_dict(s.to_dict()) == s

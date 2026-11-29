@@ -1,0 +1,95 @@
+"""Smoke test of the GUI (runs headless with QT_QPA_PLATFORM=offscreen)."""
+import os
+import time
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAW_KI_DATA", str(tmp_path / "appdata"))
+    from raw_ki.gui import theme
+    from raw_ki.gui.mainwindow import MainWindow
+
+    for name in ("warning", "information", "critical", "question"):
+        monkeypatch.setattr(QtWidgets.QMessageBox, name, staticmethod(lambda *a, **k: None))
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    theme.apply(app)
+    w = MainWindow()
+    w.card_timer.stop()
+    w.show()
+    yield app, w
+    w.close()
+
+
+def pump(app, seconds, cond=lambda: False):
+    t = time.time()
+    while time.time() - t < seconds:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+def test_gui_workflow(window, tmp_path):
+    from PIL import Image
+
+    app, w = window
+    folder = tmp_path / "fotos"
+    folder.mkdir()
+    rng = np.random.default_rng(0)
+    for i in range(3):
+        Image.fromarray((rng.random((90, 120, 3)) * 255).astype(np.uint8)).save(folder / f"bild{i}.png")
+    (folder / "kaputt.arw").write_bytes(b"not a raw file")
+
+    w.add_paths([str(folder)])
+    assert len(w.library.items) == 4
+    assert pump(app, 20, lambda: all(i.thumb is not None or i.error for i in w.library.items))
+
+    # open the first photo in the editor (AI denoise off to keep the test fast)
+    w._open_index(w.proxy.index(0, 0), edit=True)
+    w.cb_denoise.setChecked(False)
+    assert pump(app, 30, lambda: w._last_result is not None)
+    w.s_exposure.setValue(0.5, emit=True)
+    w.s_exposure.committed.emit()
+    assert w.current.state.settings.exposure == pytest.approx(0.5)
+    w.do_undo()
+    assert w.current.state.settings.exposure == 0.0
+    w.do_redo()
+    assert w.current.state.settings.exposure == pytest.approx(0.5)
+
+    # rating, preset, crop, rotation
+    w.rate(4)
+    assert w.current.state.rating == 4
+    w.apply_preset("Schwarzweiß")
+    assert w.current.state.settings.saturation == -1.0
+    w._rotate(1)
+    w._crop_changed((0.1, 0.1, 0.5, 0.5))
+    assert w.current.state.settings.crop == (0.1, 0.1, 0.5, 0.5)
+    w.btn_detail.setChecked(True)
+    pump(app, 30, lambda: (w._last_result or {}).get("mode") == "detail")
+    w.btn_detail.setChecked(False)
+
+    # broken file: shown with an error, no crash
+    broken = w.library.find(folder / "kaputt.arw")
+    w._set_current(broken)
+    assert pump(app, 10, lambda: bool(broken.error))
+
+    # batch export of all photos (broken one is reported, the others exported)
+    from raw_ki.settings import ExportOptions
+
+    for it in w.library.items:
+        it.state.settings.denoise = False
+    w._flush_save()
+    w._start_export(list(w.library.items), ExportOptions(out_dir=str(tmp_path / "out"), max_size=100))
+    assert pump(app, 60, lambda: not w.jobs.busy)
+    pump(app, 1)
+    out = sorted(p.name for p in (tmp_path / "out").glob("*.jpg"))
+    assert out == ["bild0_ki.jpg", "bild1_ki.jpg", "bild2_ki.jpg"]
+    assert (folder / "bild0.png.rawki.json").exists()
+    w.app_cfg["restore_session"] = False

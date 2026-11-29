@@ -7,6 +7,7 @@ from PyInstaller.utils.hooks import collect_dynamic_libs
 root = Path(SPECPATH)
 models = [(str(p), "models") for p in (root / "models").glob("*.onnx")]
 assets = [(str(root / "assets" / "icon.png"), "assets")]
+lensdb = [(str(p), "raw_ki/data/lensfun") for p in (root / "raw_ki" / "data" / "lensfun").glob("*")]
 if len(models) < 2:
     raise SystemExit("KI-Modelle fehlen – zuerst  python tools/export_models.py  ausführen.")
 
@@ -16,8 +17,8 @@ a = Analysis(
     [str(root / "run_raw_ki.py")],
     pathex=[str(root)],
     binaries=binaries,
-    datas=models + assets,
-    hiddenimports=["rawpy._rawpy"],
+    datas=models + assets + lensdb,
+    hiddenimports=["rawpy._rawpy", "PySide6.QtNetwork", "tifffile"],
     excludes=["torch", "torchvision", "einops", "onnx", "tkinter", "matplotlib", "scipy", "pandas",
               "PySide6.QtWebEngineCore", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.Qt3DCore"],
     noarchive=False,
