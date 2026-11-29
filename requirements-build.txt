@@ -1,0 +1,6 @@
+# Nur zum Erzeugen der ONNX-Modelle (tools/export_models.py) und zum Bauen der .exe
+# torch CPU-Version: pip install torch --index-url https://download.pytorch.org/whl/cpu
+einops>=0.7
+onnx>=1.15
+pyinstaller>=6.3
+pytest>=8

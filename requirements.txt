@@ -1,0 +1,7 @@
+# Laufzeit (Linux/macOS/Windows mit CPU). Für Windows mit GPU: requirements-windows.txt
+numpy>=1.26
+rawpy>=0.21
+opencv-python-headless>=4.9
+pillow>=10.0
+onnxruntime>=1.17
+PySide6-Essentials>=6.6
