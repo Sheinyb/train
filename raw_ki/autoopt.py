@@ -77,6 +77,8 @@ def autotone(img: np.ndarray) -> tuple[tuple, np.ndarray, np.ndarray]:
     pout = pout + (pin[4] - pout[4]) * np.exp(-((q - 50) / 40) ** 2)
     pout = np.maximum.accumulate(np.clip(pout, 0, 100))
     xs, ys = _lstar_to_srgb(pin), _lstar_to_srgb(pout)
+    # safety net for unusual histograms: never move a tone by more than 0.2
+    ys = np.clip(ys, xs - 0.2, xs + 0.2)
     pts = [(0.0, 0.0)]
     for x, y in zip(xs, ys):
         if 0.01 < x < 0.99 and x - pts[-1][0] > 0.02:
@@ -305,8 +307,10 @@ def _classify(f: dict) -> list[tuple[str, float]]:
         s.append(("Sonnenuntergang", 0.8))
     subj_l = f.get("face_lum") or f.get("subject_lum") or 0
     around = max(f.get("bg_lum", 0), f.get("sky_lum", 0))
+    # Backlight means a person (or a subject against a bright sky); a black
+    # motorbike in a sunny street is just dark (dpreview α6700 samples).
     if subj_l and around and subj_l < around * 0.3 and subj_l < 0.6 * f["median"] \
-            and (f["subject"] > 0.03 or f["face_max"] > 0.004):
+            and (f["face_max"] > 0.004 or (f["subject"] > 0.03 and f["sky"] > 0.05)):
         s.append(("Gegenlicht", 0.7))
     elif f["sky"] > 0.05 and f.get("sky_lum", 0) > 5 * max(f["median"], 1e-4):
         s.append(("Hoher Kontrast (heller Himmel)", 0.55))
@@ -378,7 +382,11 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     sky_handled = f["sky"] > 0.04
     headroom = math.log2(1.0 / max(f["fg_p999"] if sky_handled else f["p999"], 1e-3))
     if ev > 0:
-        ev = min(ev, max(headroom, 0.0) + 0.5)
+        # With the camera JPEG as reference its clipping is accepted (the soft
+        # shoulder and the tone curve hold highlights back): a sun or lamps in
+        # the frame otherwise left photos up to 1.7 EV too dark (dpreview
+        # α6700 sample, party photos). Without a reference: careful.
+        ev = min(ev, max(headroom, 0.0) + (1.5 if cam_ev is not None else 0.5))
     ev = float(np.clip(ev, -1.5, 2.0 if not night else 1.5))
     if abs(ev) >= 0.25:   # below a quarter stop the camera exposure is kept
         where = "Vordergrund" if f["sky"] > 0.02 else "Bild"

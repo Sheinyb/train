@@ -56,6 +56,20 @@ Ausführliche Doku: `README.md`.
   JPG exportieren) würden die Kurve auf RAW-Eingang prüfbar machen. Die Belichtungsgrenze (+0,5 EV, wenn Lampen
   ausfressen) greift in Innenräumen oft.
 
+## Robustheit und dpreview-Galerie (Sony a6700) – erledigt
+- **Grenzfälle** (Schwarz/Weiß/Einfarbig, 1-px- und 2×3000-px-Bilder, Graustufen, RGBA, 16-Bit-/Float-TIFF,
+  9000-px-JPG, EXIF-Drehung, Umlaute im Pfad, leere/kaputte/abgeschnittene ARWs, falsche Endung): Auto-Optimierung,
+  Verarbeitung und Export laufen durch; unlesbare Dateien enden mit verständlicher Meldung, CLI/GUI machen weiter.
+- **dpreview-Galerie** 7692340468: 26 von 56 RAWs ausgewertet (Download im Browser-Fenster brach danach ab;
+  Tele-Aufnahmen fehlen). Verglichen mit dem Kamera-JPEG und per Sichtprüfung.
+- **Behoben**: „Gegenlicht“ nur noch bei Gesichtern oder Motiv vor Himmel (schwarzes Motorrad wurde aufgehellt);
+  mit Kamera-JPEG als Bezug darf die Belichtung kleine ausgefressene Lichter (Sonne, Lampen) hinnehmen
+  (+1,5 statt +0,5 EV über dem Spielraum) – Gegenlicht-Sonnenfoto −1,7 → −0,9 EV zum Kamera-JPEG;
+  Tonkurve verschiebt keinen Tonwert um mehr als 0,2. Lightroom-Abweichung unverändert (6,0 / 6,8).
+- **Bekannt, nicht geändert**: Himmelsmaske hält eine helle blaugrüne Wand bei Tageslicht für Himmel und erfasst
+  orange Sonnenuntergangswolken kaum; zwei Verschärfungen haben auf den α6700-Fotos echte (dunstige) Himmel
+  verloren und wurden verworfen. YuNet erkennt Hundegesichter gelegentlich als Gesicht.
+
 ## Ursprüngliche Aufgabe (siehe oben, erledigt)
 Die Auto-Optimierung mit **eigenen α6700-RAWs** im lokalen Ordner `RAW Testbilder` feinjustieren.
 Dort liegen Dateien mit dem Zusatz **„enhanced“** = in Lightroom bearbeitete Referenzen.

@@ -174,3 +174,27 @@ def test_indoor_wall_is_no_sky():
     window = img.copy()
     window[:120] = 0.98                                               # a bright window stays "sky"
     assert autoopt.analyze(window, info, sky, None, []).features["sky"] > 0.3
+
+
+def test_dark_object_is_no_backlight():
+    """A black motorbike in a sunny street is dark, not backlit (dpreview sample)."""
+    img = np.full((300, 450, 3), 0.75, np.float32)
+    img[150:260, 150:330] = 0.04
+    subject = np.zeros(img.shape[:2], np.float32)
+    subject[150:260, 150:330] = 1.0
+    info = PhotoInfo(iso=100, exposure=1 / 500, fnumber=5)
+    a = autoopt.analyze(img, info, None, subject, [])
+    assert "Gegenlicht" not in [n for n, _ in a.scenes]
+    assert a.apply(Settings()).subject_exposure == 0
+
+
+def test_camera_exposure_accepts_small_clipped_lights():
+    """A sun or lamps in the frame must not stop the camera-matched exposure."""
+    img = np.full((300, 450, 3), 0.18, np.float32)
+    img += np.random.default_rng(5).normal(0, 0.01, img.shape).astype(np.float32)
+    img[:20, :120] = 1.0                                              # ~2 % clipped sun / lamp
+    from raw_ki.color import linear_to_srgb, srgb_to_linear
+    cam = linear_to_srgb(np.clip(srgb_to_linear(img) * 4.0, 0, 1))      # camera: two stops brighter
+    a = autoopt.analyze(img, PhotoInfo(iso=100, exposure=1 / 125, fnumber=8), None, None, [],
+                        camera_preview=(cam * 255).astype(np.uint8))
+    assert a.apply(Settings()).exposure >= 1.25
