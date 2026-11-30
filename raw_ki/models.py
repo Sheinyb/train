@@ -44,12 +44,20 @@ def create_session(path: Path, use_gpu: bool = True) -> ort.InferenceSession:
         # Required by the DirectML provider.
         opts.enable_mem_pattern = False
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    try:
-        return ort.InferenceSession(str(path), sess_options=opts, providers=providers)
-    except Exception:
-        if providers == ["CPUExecutionProvider"]:
-            raise
-        return ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
+    attempts = []
+    if "CoreMLExecutionProvider" in providers:
+        # MLProgram supports far more operators than the old NeuralNetwork
+        # format -> fewer CPU<->GPU partitions (ONNX Runtime >= 1.20).
+        attempts.append([("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL"}),
+                         "CPUExecutionProvider"])
+    attempts += [providers, ["CPUExecutionProvider"]]
+    last = None
+    for prov in attempts:
+        try:
+            return ort.InferenceSession(str(path), sess_options=opts, providers=prov)
+        except Exception as e:  # unsupported provider options / GPU problems
+            last = e
+    raise last
 
 
 def describe_device(session: ort.InferenceSession) -> str:

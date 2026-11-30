@@ -11,7 +11,8 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QItemSelectionModel, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame,
-                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QMainWindow, QMenu,
+                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QListWidget,
+                               QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -116,7 +117,7 @@ class MainWindow(QMainWindow):
 
     def _load_app_cfg(self) -> dict:
         d = {"use_gpu": True, "default_preset": "Ausgewogen (Standard)", "restore_session": True,
-             "watch_folders": True, "detect_cards": True, "appearance": "auto"}
+             "watch_folders": True, "detect_cards": True, "appearance": "auto", "auto_new": False}
         for k, v in self._qs_dict("app").items():
             if k in d:
                 d[k] = (str(v).lower() in ("true", "1")) if isinstance(d[k], bool) else str(v)
@@ -180,6 +181,7 @@ class MainWindow(QMainWindow):
         self.a_series = A("Serien erkennen", self.find_series, "Ctrl+Shift+S")
         self.a_series_reject = A("In Serien: alle außer dem schärfsten ablehnen", self.reject_series)
         self.a_autoangle = A("Automatisch begradigen", self.auto_straighten, "Ctrl+Shift+A")
+        self.a_auto = A("Automatisch optimieren", self.auto_optimize, "A")
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -207,7 +209,8 @@ class MainWindow(QMainWindow):
         for a in (self.a_gallery, self.a_edit, None, self.a_detail, self.a_crop, self.a_pipette, None, self.a_full):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Werkzeuge")
-        for a in (self.a_hdr, self.a_pano, None, self.a_series, self.a_series_reject, None, self.a_autoangle):
+        for a in (self.a_auto, None, self.a_hdr, self.a_pano, None, self.a_series, self.a_series_reject, None,
+                  self.a_autoangle):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Hilfe")
         for a in (self.a_help, self.a_log, self.a_about):
@@ -404,6 +407,26 @@ class MainWindow(QMainWindow):
         sec.add(self.info_label)
         pl.addWidget(sec)
 
+        sec = Section("✨ Auto-Optimierung")
+        self.btn_auto = QPushButton("✨  Automatisch optimieren")
+        self.btn_auto.setObjectName("accent")
+        self.btn_auto.setToolTip("Erkennt die Art des Fotos (Landschaft, Porträt, Nacht, Gegenlicht …) und wendet "
+                                 "die empfohlenen Korrekturen mit einem Klick an (Taste A)")
+        sec.add(self.btn_auto)
+        self.auto_label = QLabel("Analysiert Szene, Belichtung, Rauschen, Farbstich, Himmel, Motiv und Gesichter.")
+        self.auto_label.setObjectName("dim")
+        self.auto_label.setWordWrap(True)
+        sec.add(self.auto_label)
+        self.auto_list = QListWidget()
+        self.auto_list.setWordWrap(True)
+        self.auto_list.setMinimumHeight(150)
+        self.auto_list.setMaximumHeight(240)
+        self.auto_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.auto_list.setToolTip("Häkchen entfernen, um eine einzelne Empfehlung zurückzunehmen")
+        self.auto_list.hide()
+        sec.add(self.auto_list)
+        pl.addWidget(sec)
+
         sec = Section("Preset")
         row = QHBoxLayout()
         self.preset_combo = QComboBox()
@@ -587,6 +610,9 @@ class MainWindow(QMainWindow):
         self.btn_curve_reset.clicked.connect(self.curve.reset)
         self.mask_view.currentIndexChanged.connect(lambda _: self.engine.set_mask_overlay(self.mask_view.currentData()))
         self.btn_auto_angle.clicked.connect(self.auto_straighten)
+        self.btn_auto.clicked.connect(self.auto_optimize)
+        self.auto_list.itemChanged.connect(self._auto_item_changed)
+        self.engine.analyzed.connect(self._on_analyzed)
         self.btn_rot_l.clicked.connect(lambda: self._rotate(-1))
         self.btn_rot_r.clicked.connect(lambda: self._rotate(1))
         self.btn_crop_reset.clicked.connect(lambda: self._set_fields(crop=None, angle=0.0, crop_aspect="Frei"))
@@ -718,6 +744,10 @@ class MainWindow(QMainWindow):
             idx = self._proxy_index_of(new[0])
             if idx is not None:
                 self.gallery.setCurrentIndex(idx)
+        if new and self.app_cfg.get("auto_new"):
+            fresh = [i for i in new if not i.state.edited]
+            if fresh:
+                self._auto_items(fresh)
         if not new and paths:
             supported = any(Path(p).is_dir() or is_supported(p) for p in paths)
             if not supported:
@@ -725,6 +755,11 @@ class MainWindow(QMainWindow):
         return new
 
     def _external_paths(self, paths):
+        if not paths:  # settings of the current photo changed in the background
+            if self.current is not None:
+                self._ui_from_settings(self.current.state.settings)
+                self.engine.set_settings(self.current.state.settings)
+            return
         new = self.add_paths(paths, select_first=False)
         self.showNormal()
         self.raise_()
@@ -842,6 +877,10 @@ class MainWindow(QMainWindow):
         self.undo.clear()
         self.redo.clear()
         self._last_result = None
+        self._auto = None
+        self.auto_list.clear()
+        self.auto_list.hide()
+        self.auto_label.setText("Analysiert Szene, Belichtung, Rauschen, Farbstich, Himmel, Motiv und Gesichter.")
         if item is None:
             self.engine.open(None, Settings())
             self.view.set_text("Wähle ein Foto in der Galerie aus.")
@@ -1090,6 +1129,87 @@ class MainWindow(QMainWindow):
         s.curve = valid_curve(pts)
         self._apply(s, commit=False)
 
+    # ---------------------------------------------------------- auto optimise
+    def auto_optimize(self):
+        if self.pages.currentIndex() == 0 and len(self._selected_items()) > 1:
+            self.auto_optimize_selection()
+            return
+        if self.current is None:
+            items = self._selected_items()
+            if not items:
+                return
+            idx = self._proxy_index_of(items[0])
+            if idx is not None:
+                self._open_index(idx, edit=True)
+        if self.engine.small is None:
+            self.statusBar().showMessage("Foto wird noch geladen – bitte gleich noch einmal.", 4000)
+            return
+        self.btn_auto.setEnabled(False)
+        self.btn_auto.setText("✨  Analysiere …")
+        self.engine.analyze()
+
+    def _on_analyzed(self, path, analysis):
+        self.btn_auto.setEnabled(True)
+        self.btn_auto.setText("✨  Automatisch optimieren")
+        if self.current is None or self.current.path != path:
+            return
+        self._auto = (self.current.state.settings.copy(), analysis)
+        self._loading_ui = True
+        self.auto_list.clear()
+        for r in analysis.recommendations:
+            it = QListWidgetItem(f"{r.title}: {r.reason}")
+            it.setToolTip(", ".join(f"{k} = {v}" for k, v in r.changes.items()))
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if r.enabled else Qt.Unchecked)
+            self.auto_list.addItem(it)
+        self._loading_ui = False
+        self.auto_list.show()
+        self.auto_label.setText(f"<b>Erkannt:</b> {analysis.summary()}")
+        self._apply_auto()
+        self.statusBar().showMessage(f"Automatisch optimiert ({analysis.main_scene}) – Rückgängig mit Strg+Z", 6000)
+
+    def _auto_item_changed(self, item):
+        if self._loading_ui or not self._auto:
+            return
+        row = self.auto_list.row(item)
+        self._auto[1].recommendations[row].enabled = item.checkState() == Qt.Checked
+        self._apply_auto()
+
+    def _apply_auto(self):
+        base, analysis = self._auto
+        s = analysis.apply(base)
+        self._apply(s, commit=True)
+        self._ui_from_settings(s)
+
+    def auto_optimize_selection(self):
+        items = self._selected_items()
+        if items:
+            self._auto_items(items)
+
+    def _auto_items(self, items):
+        self._flush_save()
+        proc, lib = self.processor, self.library
+
+        def run(progress, cancel):
+            done = 0
+            for n, it in enumerate(items):
+                if cancel.is_set():
+                    break
+                progress(f"Auto-Optimierung {n + 1}/{len(items)}: {it.name}", n / len(items))
+                try:
+                    s, a = proc.auto_settings(it.path, it.state.settings)
+                    it.state.settings = s
+                    it.state.edited = True
+                    lib.save_state(it)
+                    done += 1
+                except Exception as e:
+                    log.warning("Auto-Optimierung von %s: %s", it.path, e)
+                    it.error = f"Auto-Optimierung fehlgeschlagen: {e}"
+            if self.current in items:
+                self.externalPaths.emit([])   # refresh the editor via the GUI thread
+            return f"{done} Foto(s) automatisch optimiert"
+        self.jobs.submit("Auto-Optimierung", run)
+
     def auto_straighten(self):
         if self.current is None:
             return
@@ -1284,6 +1404,7 @@ class MainWindow(QMainWindow):
         n = len(items)
         m.addAction("Bearbeiten", lambda: self._open_index(view.indexAt(pos), edit=True))
         m.addAction(f"Exportieren ({n}) …", lambda: self.export_dialog(force_selected=True))
+        m.addAction(f"✨ Automatisch optimieren ({n})", self.auto_optimize_selection)
         m.addSeparator()
         rm = m.addMenu("Bewerten")
         for i in range(6):

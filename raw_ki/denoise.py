@@ -36,13 +36,43 @@ class AIDenoiser:
         self.device = describe_device(self.session)
         # GPU sessions must not run concurrently (preview + export).
         self._lock = threading.Lock()
+        if self.device != "CPU":
+            self._verify_gpu()
+
+    def _verify_gpu(self):
+        """Use the GPU only if it is faster than the CPU *and* gives the same
+        result (protects against slow partitioned graphs or driver bugs)."""
+        import time
+
+        rng = np.random.default_rng(0)
+        tile = np.clip(0.5 + 0.1 * rng.standard_normal((1, 3, self.tile, self.tile)), 0, 1).astype(np.float32)
+        try:
+            cpu = create_session(self.model_path, use_gpu=False)
+            self.session.run(None, {self.input_name: tile})          # warm-up / compile
+            t0 = time.perf_counter()
+            gpu_out = self.session.run(None, {self.input_name: tile})[0]
+            t_gpu = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            cpu_out = cpu.run(None, {self.input_name: tile})[0]
+            t_cpu = time.perf_counter() - t0
+            diff = float(np.abs(gpu_out - cpu_out).max())
+        except Exception as e:
+            log.warning("GPU-Selbsttest fehlgeschlagen (%s) – CPU wird verwendet", e)
+            self.session = create_session(self.model_path, use_gpu=False)
+            self.device = "CPU (GPU-Test fehlgeschlagen)"
+            return
+        log.info("GPU-Selbsttest: GPU %.2f s, CPU %.2f s, Abweichung %.4f", t_gpu, t_cpu, diff)
+        if diff > 0.02:
+            self.session, self.device = cpu, "CPU (GPU-Ergebnis abweichend)"
+        elif t_gpu > t_cpu * 0.9:
+            self.session, self.device = cpu, "CPU (schneller als GPU)"
 
     def _run(self, tile: np.ndarray) -> np.ndarray:
         with self._lock:
             try:
                 return self.session.run(None, {self.input_name: tile})[0][0]
             except Exception as e:
-                if self.device == "CPU":
+                if self.device.startswith("CPU"):
                     raise
                 # GPU driver problems / out of GPU memory: continue on the CPU.
                 log.warning("GPU-Berechnung fehlgeschlagen (%s) – weiter mit CPU", e)
@@ -105,6 +135,24 @@ def estimate_noise(img: np.ndarray) -> float:
     conv = cv2.filter2D(gray, -1, k)
     h, w = gray.shape
     return float(np.sqrt(np.pi / 2) * np.abs(conv[1:-1, 1:-1]).sum() / (6 * (w - 2) * (h - 2)))
+
+
+def estimate_noise_robust(img: np.ndarray, block: int = 24) -> float:
+    """Noise sigma from the *flattest* image blocks (texture like grass or
+    leaves would otherwise be mistaken for noise)."""
+    gray = cv2.cvtColor(img.astype(np.float32), cv2.COLOR_RGB2GRAY)
+    k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32)
+    conv = np.abs(cv2.filter2D(gray, -1, k))[1:-1, 1:-1]
+    g = gray[1:-1, 1:-1]
+    h, w = conv.shape
+    hb, wb = h // block, w // block
+    if hb < 2 or wb < 2:
+        return estimate_noise(img)
+    c = conv[:hb * block, :wb * block].reshape(hb, block, wb, block).mean(axis=(1, 3))
+    m = g[:hb * block, :wb * block].reshape(hb, block, wb, block).mean(axis=(1, 3))
+    valid = (m > 0.05) & (m < 0.9)            # avoid clipped black/white blocks
+    vals = c[valid] if valid.sum() >= 8 else c.ravel()
+    return float(np.sqrt(np.pi / 2) / 6 * np.percentile(vals, 10))
 
 
 def blend(original: np.ndarray, processed: np.ndarray, strength: float) -> np.ndarray:

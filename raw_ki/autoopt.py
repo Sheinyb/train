@@ -1,0 +1,372 @@
+"""One-click auto optimisation: recognise the kind of photo and recommend
+the best automatic corrections.
+
+The analysis combines
+* camera data (ISO, shutter speed, aperture, focal length),
+* image statistics (brightness, contrast, clipping, noise, colour cast),
+* AI results: faces (YuNet), main subject (IS-Net), sky mask,
+* line analysis (horizon / verticals for straightening).
+
+Each recommendation is a small, explained change; the user can untick
+single recommendations after the one-click optimisation.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from .autostraighten import detect_angle
+from .color import srgb_to_linear
+from .denoise import estimate_noise_robust
+from .metadata import PhotoInfo
+from .settings import Settings
+
+log = logging.getLogger(__name__)
+FACE_MODEL = "face_yunet.onnx"
+
+
+# --------------------------------------------------------------------------
+# Faces (YuNet, OpenCV Zoo, MIT licence)
+# --------------------------------------------------------------------------
+class FaceDetector:
+    def __init__(self, model_path):
+        self.det = cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), 0.75, 0.3, 50)
+        self._lock = threading.Lock()
+
+    def __call__(self, img: np.ndarray) -> list[tuple[float, float, float, float, float]]:
+        """Faces as normalised (x, y, w, h, score)."""
+        h, w = img.shape[:2]
+        s = 640 / max(h, w)
+        small = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+        bgr = np.ascontiguousarray((np.clip(small, 0, 1) * 255).astype(np.uint8)[..., ::-1])
+        with self._lock:
+            self.det.setInputSize((bgr.shape[1], bgr.shape[0]))
+            _, faces = self.det.detect(bgr)
+        out = []
+        if faces is not None:
+            for f in faces:
+                x, y, fw, fh, score = f[0], f[1], f[2], f[3], f[-1]
+                out.append((x / bgr.shape[1], y / bgr.shape[0], fw / bgr.shape[1], fh / bgr.shape[0], float(score)))
+        return out
+
+
+# --------------------------------------------------------------------------
+@dataclass
+class Recommendation:
+    key: str
+    title: str
+    reason: str
+    changes: dict
+    enabled: bool = True
+
+
+@dataclass
+class Analysis:
+    scenes: list[tuple[str, float]] = field(default_factory=list)   # (label, confidence)
+    features: dict = field(default_factory=dict)
+    recommendations: list[Recommendation] = field(default_factory=list)
+
+    @property
+    def main_scene(self) -> str:
+        return self.scenes[0][0] if self.scenes else "Allgemein"
+
+    def summary(self) -> str:
+        f = self.features
+        parts = [" · ".join(s for s, _ in self.scenes[:3]) or "Allgemein"]
+        if f.get("sky", 0) > 0.03:
+            parts.append(f"Himmel {f['sky'] * 100:.0f} %")
+        if f.get("faces"):
+            parts.append(f"{f['faces']} Gesicht(er)")
+        elif f.get("subject", 0) > 0.03:
+            parts.append(f"Motiv {f['subject'] * 100:.0f} %")
+        if f.get("iso"):
+            parts.append(f"ISO {f['iso']}")
+        return " · ".join(parts)
+
+    def apply(self, base: Settings) -> Settings:
+        s = base.copy()
+        for r in self.recommendations:
+            if r.enabled:
+                for k, v in r.changes.items():
+                    setattr(s, k, v)
+        return Settings.from_dict(s.to_dict())   # validate / clamp
+
+
+# --------------------------------------------------------------------------
+def _features(img: np.ndarray, info: PhotoInfo | None, sky, subject, faces) -> dict:
+    lin = srgb_to_linear(img)
+    lum = 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
+    h, w = lum.shape
+    # ignore the outer 4 % (uncorrected vignetting would bias everything)
+    my, mx = int(h * 0.04), int(w * 0.04)
+    core = lum[my:h - my, mx:w - mx]
+    f: dict = {}
+    f["median"] = float(np.median(core))
+    f["mean"] = float(core.mean())
+    f["p01"], f["p99"] = (float(v) for v in np.percentile(core, [1, 99]))
+    f["p999"] = float(np.percentile(core, 99.9))
+    f["clip_hi"] = float((img.max(axis=2) > 0.985).mean())
+    f["clip_lo"] = float((lum < 0.002).mean())
+    # contrast in stops between bright and dark parts
+    f["range_ev"] = math.log2(max(f["p99"], 1e-4) / max(f["p01"], 1e-4))
+    f["noise"] = estimate_noise_robust(img)
+    # colour cast on near-neutral mid tones (grey-world on low-saturation pixels)
+    hsv = cv2.cvtColor(img.astype(np.float32), cv2.COLOR_RGB2HSV)
+    neutral = (hsv[..., 1] < 0.25) & (lum > 0.03) & (lum < 0.7)
+    if neutral.mean() > 0.05:
+        r, g, b = (float(lin[..., c][neutral].mean()) for c in range(3))
+    else:
+        r, g, b = (float(lin[..., c].mean()) for c in range(3))
+    f["cast_rb"] = math.log2(max(r, 1e-5) / max(b, 1e-5))         # >0 warm, <0 cool
+    f["cast_g"] = math.log2(max(g, 1e-5) / max(math.sqrt(r * b), 1e-5))  # >0 green, <0 magenta
+    f["saturation"] = float(hsv[..., 1][lum > 0.02].mean()) if (lum > 0.02).any() else 0.0
+    f["warm_ratio"] = float(((hsv[..., 0] < 50) & (hsv[..., 1] > 0.35) & (hsv[..., 2] > 0.3)).mean())
+    f["green"] = float(((hsv[..., 0] > 60) & (hsv[..., 0] < 170) & (hsv[..., 1] > 0.18) & (hsv[..., 2] > 0.08)).mean())
+    # sky / subject / faces
+    f["sky"] = float(sky.mean()) if sky is not None else 0.0
+    iso_ = (info.iso if info is not None else 0) or 0
+    if sky is not None and f["sky"] > 0.02:
+        hue_sky = float(np.median(hsv[..., 0][sky > 0.5])) if (sky > 0.5).any() else 0.0
+        blue_sky = 170 < hue_sky < 260
+        # A non-blue "sky" in a dark high-ISO photo is a lamp-lit wall, not a sky.
+        if not blue_sky and iso_ >= 1000 and float(np.median(lum)) < 0.08:
+            f["sky"], sky = 0.0, None
+    f["fg_median"] = f["median"]
+    if sky is not None and f["sky"] > 0.02:
+        m = sky > 0.5
+        fg = ~m
+        fg[:my] = False
+        if fg.sum() > 0.1 * fg.size:
+            f["fg_median"] = float(np.median(lum[fg]))
+        f["sky_lum"] = float(lum[m].mean()) if m.any() else 0.0
+        f["sky_sat"] = float(hsv[..., 1][m].mean()) if m.any() else 0.0
+        f["sky_hue"] = float(np.median(hsv[..., 0][m])) if m.any() else 0.0
+        f["sky_clip"] = float((img[m].max(axis=1) > 0.985).mean()) if m.any() else 0.0
+    f["subject"] = float(subject.mean()) if subject is not None else 0.0
+    if subject is not None and f["subject"] > 0.02:
+        ms = subject > 0.5
+        bg = (subject < 0.2) & ((sky < 0.5) if sky is not None else True)
+        f["subject_lum"] = float(np.median(lum[ms])) if ms.any() else 0.0
+        f["bg_lum"] = float(np.median(lum[bg])) if np.any(bg) else f["median"]
+        gray = cv2.cvtColor(img.astype(np.float32), cv2.COLOR_RGB2GRAY)
+        lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
+        f["subject_sharp"] = float(lap[ms].mean()) if ms.any() else 0.0
+        f["bg_sharp"] = float(lap[bg].mean()) if np.any(bg) else 0.0
+    f["faces"] = len(faces)
+    f["face_area"] = float(sum(fw * fh for _, _, fw, fh, _ in faces))
+    f["face_max"] = float(max((fw * fh for _, _, fw, fh, _ in faces), default=0.0))
+    f["face_lum"] = 0.0
+    if faces:
+        vals = []
+        for x, y, fw, fh, _ in faces:
+            x0, y0 = int(max(0, x) * w), int(max(0, y) * h)
+            x1, y1 = int(min(1, x + fw) * w), int(min(1, y + fh) * h)
+            if x1 > x0 and y1 > y0:
+                vals.append(float(np.median(lum[y0:y1, x0:x1])))
+        f["face_lum"] = float(np.mean(vals)) if vals else 0.0
+    # lines (architecture) and tilt
+    gray8 = (np.clip(cv2.cvtColor(img.astype(np.float32), cv2.COLOR_RGB2GRAY), 0, 1) * 255).astype(np.uint8)
+    edges = cv2.Canny(cv2.GaussianBlur(gray8, (3, 3), 0), 60, 160)
+    lines = cv2.HoughLinesP(edges, 1, np.pi / 360, 80, minLineLength=0.1 * max(h, w), maxLineGap=5)
+    nv = nh = 0
+    f["lines_total"] = 0 if lines is None else int(np.asarray(lines).reshape(-1, 4).shape[0])
+    for x1, y1, x2, y2 in (np.asarray(lines).reshape(-1, 4) if lines is not None else []):
+        a = abs(math.degrees(math.atan2(y2 - y1, x2 - x1))) % 180
+        if a < 10 or a > 170:
+            nh += 1
+        elif 80 < a < 100:
+            nv += 1
+    f["lines_v"], f["lines_h"] = nv, nh
+    f["tilt"] = detect_angle(img)
+    if info is not None:
+        f.update(iso=info.iso, shutter=info.exposure, fnumber=info.fnumber, focal=info.focal,
+                 focal35=info.focal35 or info.focal)
+        if info.exposure and info.fnumber and info.iso:
+            # light value of the scene: daylight ~10-15, indoors ~5-9, night < 5
+            f["ev100"] = math.log2(info.fnumber ** 2 / info.exposure) - math.log2(info.iso / 100)
+    return f
+
+
+def _classify(f: dict) -> list[tuple[str, float]]:
+    s: list[tuple[str, float]] = []
+    iso, shutter = f.get("iso", 0) or 0, f.get("shutter", 0) or 0
+    names = lambda: {n for n, _ in s}  # noqa: E731
+    ev = f.get("ev100")
+    dark = f["median"] < 0.04
+    if ev is not None:
+        night = ev < 5 or (ev < 7 and dark)
+    else:
+        night = (iso >= 3200 and f["median"] < 0.12) or (dark and (iso >= 1600 or shutter >= 1 / 15)) \
+            or f["median"] < 0.012
+    if night:
+        s.append(("Nacht / wenig Licht", 0.9 if (ev is not None and ev < 3) else 0.7))
+    elif ev is not None and ev >= 10 and dark:
+        s.append(("Hoher Kontrast (Tageslicht)", 0.6))
+    if f["face_max"] > 0.006 and (f["faces"] <= 3 or f["face_max"] > 0.02):
+        s.append(("Porträt", min(1.0, 0.6 + f["face_max"] * 15)))
+    elif f["faces"]:
+        s.append(("Menschen", 0.45))
+    shallow = (f.get("subject_sharp", 0) > 2.5 * max(f.get("bg_sharp", 0), 1e-4) and f["subject"] > 0.03)
+    if shallow:
+        s.append(("Nahaufnahme / Freisteller", 0.7))
+    if f["sky"] > 0.08 and f.get("sky_hue", 999) < 45 and f.get("sky_sat", 0) > 0.25:
+        s.append(("Sonnenuntergang", 0.8))
+    subj_l = f.get("face_lum") or f.get("subject_lum") or 0
+    around = max(f.get("bg_lum", 0), f.get("sky_lum", 0))
+    if subj_l and around and subj_l < around * 0.3 and subj_l < 0.6 * f["median"] \
+            and (f["subject"] > 0.03 or f["face_max"] > 0.004):
+        s.append(("Gegenlicht", 0.7))
+    elif f["sky"] > 0.05 and f.get("sky_lum", 0) > 5 * max(f["median"], 1e-4):
+        s.append(("Hoher Kontrast (heller Himmel)", 0.55))
+    if ((f["lines_v"] + f["lines_h"] >= 12 and f["lines_v"] >= 4) or f["lines_total"] >= 30) and f["green"] < 0.4:
+        s.append(("Architektur", min(1.0, 0.4 + (f["lines_v"] + f["lines_h"]) / 60)))
+    if f["sky"] > 0.12 and "Sonnenuntergang" not in names():
+        s.append(("Landschaft / Stadtansicht", min(1.0, 0.4 + f["sky"])))
+    if f["green"] > 0.3 and not shallow:
+        s.append(("Natur / Grün", min(1.0, 0.3 + f["green"])))
+    indoor_light = (ev < 9.5) if ev is not None else (iso >= 400 or shutter >= 1 / 40 or f["cast_rb"] > 0.5)
+    if f["sky"] < 0.01 and f["green"] < 0.15 and indoor_light and "Nacht / wenig Licht" not in names():
+        s.append(("Innen / Kunstlicht" if f["cast_rb"] > 0.5 else "Innenraum", 0.5))
+    if f["median"] > 0.45 and f["saturation"] < 0.15:
+        s.append(("Hell / Schnee", 0.6))
+    if f["range_ev"] < 4.0 and f["median"] > 0.05:
+        s.append(("Flau / dunstig", 0.45))
+    s.sort(key=lambda x: -x[1])
+    return s
+
+
+def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list[Recommendation]:
+    names = {n for n, _ in scenes}
+    recs: list[Recommendation] = []
+    night = "Nacht / wenig Licht" in names
+    portrait = "Porträt" in names
+    landscape = "Landschaft / Stadtansicht" in names or "Natur / Grün" in names
+    arch = "Architektur" in names
+    sunset = "Sonnenuntergang" in names
+    backlit = "Gegenlicht" in names
+    contrast_sky = "Hoher Kontrast (heller Himmel)" in names or "Hoher Kontrast (Tageslicht)" in names
+    flat = "Flau / dunstig" in names
+    bright = "Hell / Schnee" in names
+
+    # -- noise: driven by measured noise, ISO as a hint
+    sigma, iso = f["noise"], f.get("iso", 0) or 0
+    # Calibrated on 297 Sony sample RAWs (preview scale): ISO 100 ≈ 1.2e-3,
+    # ISO 400 ≈ 1.9e-3, ISO 1600 ≈ 2.7e-3, ISO 6400 ≈ 4.1e-3, ISO 25600 ≈ 12.6e-3
+    strength = float(np.clip((sigma - 0.0022) / 0.004, 0, 1))
+    if iso >= 800:
+        strength = max(strength, min(1.0, 0.3 + iso / 8000))
+    if strength >= 0.25:
+        recs.append(Recommendation("denoise", "KI-Entrauschen", f"Rauschen erkannt (ISO {iso or '?'}, "
+                                   f"Rauschmaß {sigma * 1000:.1f})", {"denoise": True,
+                                                                     "denoise_strength": round(strength, 2)}))
+    else:
+        recs.append(Recommendation("denoise", "Entrauschen aus", "kaum Rauschen – spart Zeit und erhält feinste "
+                                   "Details", {"denoise": False}))
+
+    # -- exposure: bring the median to a scene-dependent target
+    target = 0.10 if night else 0.30 if bright else 0.16 if portrait else 0.14
+    # exposure is judged on the foreground – a bright sky is handled by the sky mask
+    med = max(f["fg_median"], 1e-4)
+    ev = math.log2(target / med)
+    headroom = math.log2(1.0 / max(f["p999"], 1e-3))          # do not blow out highlights
+    if ev > 0:
+        ev = min(ev, max(headroom, 0.0) + 0.3)
+    ev = float(np.clip(ev, -1.5, 1.5 if not night else 1.0))
+    if abs(ev) >= 0.15:
+        where = "Vordergrund" if f["sky"] > 0.02 else "Bild"
+        recs.append(Recommendation("exposure", "Belichtung", f"{where} ist {'zu dunkel' if ev > 0 else 'zu hell'} "
+                                   f"(Mitteltöne {med * 100:.1f} %)", {"exposure": round(ev * 4) / 4}))
+
+    # -- white balance: only for clear casts and not for warm moods
+    rb, gg = f["cast_rb"], f["cast_g"]
+    if not sunset and (abs(rb) > 0.35 or abs(gg) > 0.2):
+        part = 0.5 if "Innen / Kunstlicht" in names else 0.6
+        temp = float(np.clip(-rb * part / 1.5 * 100, -60, 60))
+        tint = float(np.clip(gg * part / 0.75 * 100, -40, 40))
+        if abs(temp) >= 5 or abs(tint) >= 5:
+            what = "warmer" if rb > 0 else "kühler"
+            recs.append(Recommendation("wb", "Weißabgleich", f"Farbstich erkannt ({what} als neutral) – "
+                                       "wird zum Teil ausgeglichen", {"wb_temp": round(temp), "wb_tint": round(tint)}))
+
+    # -- look per scene
+    look = {"enhance": True, "enhance_strength": 0.6, "local_contrast": 0.2, "vibrance": 0.15, "saturation": 0.0}
+    why = "ausgewogener Standard"
+    if landscape or arch:
+        look.update(enhance_strength=0.75, local_contrast=0.35 if arch else 0.3, vibrance=0.25)
+        why = "Landschaft/Architektur: mehr Klarheit und Farbe"
+    if portrait:
+        look.update(enhance_strength=0.5, local_contrast=0.05, vibrance=0.05, saturation=-0.03)
+        why = "Porträt: weiche Haut, natürliche Farben"
+    if night:
+        look.update(enhance_strength=0.5, local_contrast=0.1, vibrance=0.1)
+        why = "wenig Licht: zurückhaltend, damit kein Rauschen verstärkt wird"
+    if sunset:
+        look.update(enhance_strength=0.7, vibrance=0.25, local_contrast=0.2)
+        why = "Sonnenuntergang: warme Farben betonen"
+    if flat:
+        look["local_contrast"] = max(look["local_contrast"], 0.3)
+        why += "; flaues Bild: mehr Klarheit"
+    recs.append(Recommendation("look", "KI-Look & Klarheit", why, look))
+
+    # -- tone curve
+    if flat and not night:
+        recs.append(Recommendation("curve", "Kontrastkurve", f"geringer Kontrastumfang ({f['range_ev']:.1f} Blenden)",
+                                   {"curve": ((0.0, 0.0), (0.25, 0.21), (0.75, 0.8), (1.0, 1.0))}))
+    elif (f["clip_lo"] > 0.04 or contrast_sky) and f["clip_hi"] < 0.02 and not night:
+        recs.append(Recommendation("curve", "Schatten aufhellen", "großer Helligkeitsunterschied – dunkle "
+                                   f"Bildteile ({f['clip_lo'] * 100:.0f} % fast schwarz) werden aufgehellt",
+                                   {"curve": ((0.0, 0.0), (0.12, 0.17), (0.5, 0.53), (1.0, 1.0))}))
+
+    # -- sky
+    if f["sky"] > 0.04:
+        ch = {}
+        why = []
+        if f.get("sky_lum", 0) > 0.35 or f.get("sky_clip", 0) > 0.02 or backlit or contrast_sky:
+            ch["sky_exposure"] = -0.5 if (f.get("sky_clip", 0) > 0.05 or backlit) else -0.3
+            why.append("heller Himmel wird abgedunkelt")
+        if f.get("sky_sat", 0) > 0.12 and not sunset:
+            ch["sky_saturation"] = 0.2
+            why.append("Blau kräftiger")
+        if sunset:
+            ch["sky_saturation"], ch["sky_temp"] = 0.2, 10.0
+            why.append("Abendrot betonen")
+        if ch:
+            recs.append(Recommendation("sky", "Himmel", ", ".join(why) + f" (Himmel {f['sky'] * 100:.0f} %)", ch))
+
+    # -- subject / faces
+    subj_lum = f.get("face_lum") or f.get("subject_lum") or 0
+    if (backlit or (portrait and f.get("face_lum", 0) and f["face_lum"] < 0.6 * med)) and subj_lum \
+            and (f["subject"] > 0.03 or f["faces"]):
+        gain = float(np.clip(math.log2(max(med, 0.05) / max(subj_lum, 1e-3)) * 0.6, 0.3, 1.2))
+        recs.append(Recommendation("subject", "Motiv aufhellen", "Motiv/Gesicht dunkler als die Umgebung",
+                                   {"subject_exposure": round(gain * 4) / 4}))
+    elif "Nahaufnahme / Freisteller" in names:
+        recs.append(Recommendation("subject", "Motiv betonen", "scharfes Motiv vor unscharfem Hintergrund",
+                                   {"subject_clarity": 0.25, "subject_saturation": 0.1}))
+
+    # -- straightening (only for small, believable tilts)
+    tilt = f.get("tilt")
+    if tilt is not None and 0.3 <= abs(tilt) <= 6 and (landscape or arch or f["lines_h"] >= 3):
+        recs.append(Recommendation("angle", "Begradigen", f"Horizont/Kanten um {tilt:+.1f}° geneigt",
+                                   {"angle": float(tilt)}))
+
+    # -- lens
+    if has_lens:
+        recs.append(Recommendation("lens", "Objektivkorrektur", "Profil gefunden: Verzeichnung, Vignettierung, "
+                                   "Farbsäume korrigieren", {"lens_enabled": True, "lens_distortion": 1.0,
+                                                             "lens_vignetting": 1.0, "lens_ca": True}))
+    return recs
+
+
+def analyze(img: np.ndarray, info: PhotoInfo | None = None, sky=None, subject=None, faces=None,
+            has_lens: bool = False) -> Analysis:
+    """``img``: sRGB preview (e.g. 1600 px, as developed), masks with the same size."""
+    faces = faces or []
+    f = _features(img, info, sky, subject, faces)
+    scenes = _classify(f)
+    return Analysis(scenes, f, _recommend(f, scenes, has_lens))

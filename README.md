@@ -6,6 +6,20 @@ Auf dem Mac sieht RAW KI wie ein natives Programm aus: macOS-Bedienelemente, aut
 
 ## Funktionen
 
+**✨ Auto-Optimierung mit einem Klick** (Taste **A**)
+
+RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrekturen an. Jede Empfehlung wird begründet und lässt sich einzeln abwählen.
+
+- **Erkannte Szenen**: Landschaft/Stadtansicht, Natur, Architektur, Porträt, Menschen, Nahaufnahme/Freisteller, Gegenlicht, hoher Kontrast, Sonnenuntergang, Nacht/wenig Licht, Innenraum/Kunstlicht, hell/Schnee, flau/dunstig.
+- **Grundlage der Erkennung**:
+  - Kameradaten: ISO, Belichtungszeit, Blende, Lichtwert
+  - Bildstatistik: Helligkeit, Kontrastumfang, Rauschen in gleichmäßigen Flächen, Farbstich
+  - KI-Gesichtserkennung (YuNet) und KI-Motiverkennung (IS-Net)
+  - Himmelserkennung und Linienanalyse
+- **Empfohlene Korrekturen**: Entrauschen ein/aus und Stärke, Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Kontrast- bzw. Schattenkurve, Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
+- **Auch für viele Fotos**: Im Rechtsklick-Menü der Galerie, als Option „Neue Fotos automatisch optimieren“ oder per `RawKI-cli --auto`.
+- **Abgestimmt auf echte Fotos**: Die Regeln sind an 297 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt (raw.pixls.us, CC0, und Testbilder von photographyblog.com: α6700, α6400, α7 IV).
+
 **Bildbearbeitung**
 - **KI-Entrauschen** mit [SCUNet](https://github.com/cszn/SCUNet), einem Netz, das auf echtes Kamerarauschen trainiert ist. Die Stärke ist einstellbar.
 - **KI-Farben & Kontrast** mit [Image-Adaptive 3D-LUT](https://github.com/HuiZeng/Image-Adaptive-3DLUT). Die KI berechnet für jedes Foto einen eigenen Look nach dem Vorbild eines Profi-Retuscheurs.
@@ -74,6 +88,7 @@ Unter **Actions → Build** auf GitHub den neuesten erfolgreichen Lauf öffnen. 
 |---|---|
 | **G / E** | Galerie / Bearbeiten |
 | **← →** | Vorheriges / nächstes Foto |
+| **A** | Automatisch optimieren |
 | **1–5, 0, X** | Sterne, Bewertung entfernen, Ablehnen |
 | **Z** | 100 %-Ansicht (vorher ins Bild klicken, um die Stelle zu wählen) |
 | **B** (halten) | Vorher-Ansicht |
@@ -95,6 +110,7 @@ Eine α6700-Aufnahme hat 26 Megapixel. Das KI-Entrauschen dauert mit Grafikkarte
 ```bat
 RawKI-cli.exe D:\Fotos\Urlaub -o D:\Fotos\JPG --max-size 4000 -p "Landschaft"
 RawKI-cli.exe D:\Fotos -r --min-rating 3 -f JPG,HEIC,TIFF16 --name "{date}_{name}" --watermark "© Max"
+RawKI-cli.exe D:\Fotos\Neu --auto -o D:\Fotos\JPG      (Szene erkennen und automatisch optimieren)
 RawKI-cli.exe --list-formats
 RawKI-cli.exe --help
 ```
@@ -127,6 +143,7 @@ raw_ki/masks.py        KI-Motivmaske (IS-Net), Himmelsmaske, lokale Anpassungen
 raw_ki/autostraighten.py  Horizont-/Kantenerkennung
 raw_ki/merge.py        HDR (Exposure Fusion) und Panorama
 raw_ki/series.py       Serienerkennung und Schärfebewertung
+raw_ki/autoopt.py      Szenenerkennung und Ein-Klick-Optimierung
 raw_ki/export_formats.py  Exportformate mit Qualitätsinfos, Wasserzeichen
 raw_ki/geometry.py     Verzeichnung, CA, Begradigen, Zuschnitt in einem Schritt
 raw_ki/denoise.py      KI-Entrauschen in Kacheln (ONNX Runtime, GPU mit CPU-Fallback)
@@ -147,5 +164,6 @@ Windows und macOS teilen sich denselben Code. Plattformspezifisch sind nur wenig
 - SCUNet: © Kai Zhang et al., Apache 2.0
 - Image-Adaptive-3DLUT: © Hui Zeng et al., Apache 2.0
 - IS-Net / DIS (Motiverkennung): © Xuebin Qin et al., Apache 2.0; ONNX-Fassung aus dem rembg-Projekt (MIT)
+- YuNet (Gesichtserkennung): © Shiqi Yu et al., OpenCV Zoo, MIT
 - lensfun-Objektivdatenbank (`raw_ki/data/lensfun`): CC BY-SA 3.0
 - Die eingebetteten Sony-Korrekturdaten werden nach dem Verfahren von darktable ausgewertet.

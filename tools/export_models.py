@@ -22,7 +22,12 @@ LUT_BASE = "https://raw.githubusercontent.com/HuiZeng/Image-Adaptive-3DLUT/maste
 # IS-Net (DIS, Apache 2.0) as ONNX, published by the rembg project (MIT)
 SUBJECT_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
 SUBJECT_SHA256 = "60920e99c45464f2"
+# YuNet face detector (OpenCV Zoo, MIT licence)
+FACE_URL = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/"
+            "face_detection_yunet_2023mar.onnx")
+FACE_SHA256 = "8f2383e4dd3cfbb4"
 
+CACHE = Path("build/weights")
 DENOISE_TILE = 256  # must be a multiple of 64
 
 
@@ -64,13 +69,14 @@ def export_lut(cache: Path, out: Path):
     print(f"-> {out}")
 
 
-def fetch_subject_model(cache: Path, out: Path):
+def fetch_onnx(url: str, sha: str, cache_name: str, out: Path):
     import shutil
 
-    src = download(SUBJECT_URL, cache / "isnet-general-use.onnx")
+    src = download(url, CACHE / cache_name)
     digest = hashlib.sha256(src.read_bytes()).hexdigest()
-    if not digest.startswith(SUBJECT_SHA256):
-        raise SystemExit(f"Prüfsumme des Motiv-Modells stimmt nicht: {digest}")
+    if not digest.startswith(sha):
+        src.unlink()
+        raise SystemExit(f"Prüfsumme von {cache_name} stimmt nicht: {digest}")
     shutil.copyfile(src, out)
     print(f"-> {out}")
 
@@ -84,7 +90,10 @@ def main():
     with torch.no_grad():
         export_scunet(args.cache, args.out / "denoise_scunet.onnx")
         export_lut(args.cache, args.out / "enhance_lut.onnx")
-    fetch_subject_model(args.cache, args.out / "subject_isnet.onnx")
+    global CACHE
+    CACHE = args.cache
+    fetch_onnx(SUBJECT_URL, SUBJECT_SHA256, "isnet-general-use.onnx", args.out / "subject_isnet.onnx")
+    fetch_onnx(FACE_URL, FACE_SHA256, "face_yunet.onnx", args.out / "face_yunet.onnx")
 
 
 if __name__ == "__main__":

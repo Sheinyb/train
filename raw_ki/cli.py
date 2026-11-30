@@ -83,6 +83,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-p", "--preset", default="Ausgewogen (Standard)",
                     help="Preset für Fotos ohne eigene Einstellungen: " + ", ".join(presets.names()))
     ap.add_argument("--ignore-sidecar", action="store_true", help="Einstellungen aus der App ignorieren")
+    ap.add_argument("--auto", action="store_true",
+                    help="Fotos ohne eigene Einstellungen automatisch optimieren (Szene erkennen, empfohlene "
+                         "Korrekturen anwenden)")
     ap.add_argument("--no-denoise", action="store_true", help="nicht entrauschen")
     ap.add_argument("--no-lens", action="store_true", help="keine Objektivkorrektur")
     ap.add_argument("-f", "--format", default="JPG",
@@ -144,6 +147,12 @@ def _run(a, presets: PresetStore) -> int:
             if a.ignore_sidecar:
                 state.settings = default.copy()
             s = state.settings
+            if a.auto and (not state.edited or a.ignore_sidecar):
+                try:
+                    s, analysis = proc.auto_settings(f, s)
+                    print(f"[{i}/{len(files)}] {f.name}: erkannt {analysis.summary()}")
+                except Exception as e:
+                    print(f"[{i}/{len(files)}] {f.name}: Auto-Optimierung fehlgeschlagen ({e})", file=sys.stderr)
             if a.no_denoise:
                 s.denoise = False
             if a.no_lens:

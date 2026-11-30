@@ -41,6 +41,7 @@ class PreviewEngine(QObject):
     loaded = Signal(object)                 # path
     rendered = Signal(object)               # dict with images and info
     failed = Signal(str)
+    analyzed = Signal(object, object)       # path, autoopt.Analysis
 
     def __init__(self, processor: Processor):
         super().__init__()
@@ -48,6 +49,8 @@ class PreviewEngine(QObject):
         self._io = ThreadPoolExecutor(1, thread_name_prefix="preview-io")
         self._ai = ThreadPoolExecutor(1, thread_name_prefix="preview-ai")
         self._render = ThreadPoolExecutor(1, thread_name_prefix="preview-render")
+        # masks + scene analysis must not wait behind the (slow) preview denoise
+        self._analysis = ThreadPoolExecutor(1, thread_name_prefix="preview-analysis")
         self._lock = threading.Lock()
         self.gen = 0
         self.path: Path | None = None
@@ -157,7 +160,29 @@ class PreviewEngine(QObject):
                 self.status.emit(f"Masken fehlgeschlagen: {e}")
             finally:
                 self._masks_running = False
-        self._ai.submit(job)
+        self._analysis.submit(job)
+
+    def analyze(self):
+        """Scene analysis of the current photo in the background."""
+        if self.small is None or self.path is None:
+            return False
+        gen, small, path = self.gen, self.small, self.path
+
+        def job():
+            try:
+                self.status.emit("Bild wird analysiert (Szene, Gesichter, Himmel, Motiv) …")
+                t0 = time.time()
+                if self.small_masks is None:
+                    self.small_masks = self.proc.compute_masks(small)
+                a = self.proc.analyze(small, path, self.small_masks)
+                if gen == self.gen:
+                    self.status.emit(f"Analyse fertig in {time.time() - t0:.1f} s: {a.summary()}")
+                    self.analyzed.emit(path, a)
+            except Exception as e:
+                log.exception("Analyse")
+                self.status.emit(f"Analyse fehlgeschlagen: {e}")
+        self._analysis.submit(job)
+        return True
 
     def auto_angle(self, s: Settings) -> float | None:
         """Straightening angle for the current photo (lens corrected)."""
@@ -393,5 +418,5 @@ class PreviewEngine(QObject):
 
     def shutdown(self):
         self._cancel.set()
-        for ex in (self._io, self._ai, self._render):
+        for ex in (self._io, self._ai, self._render, self._analysis):
             ex.shutdown(wait=False, cancel_futures=True)

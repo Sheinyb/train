@@ -326,6 +326,11 @@ class AppSettingsDialog(QDialog):
         self.default_preset.addItems(presets)
         self.default_preset.setCurrentText(values.get("default_preset", presets[0]))
         form.addRow("Preset für neue Fotos", self.default_preset)
+        self.auto_new = QCheckBox("Neue Fotos automatisch optimieren (im Hintergrund)")
+        self.auto_new.setToolTip("Erkennt bei neu geöffneten Fotos ohne eigene Bearbeitung die Szene und wendet die "
+                                 "empfohlenen Korrekturen an")
+        self.auto_new.setChecked(values.get("auto_new", False))
+        form.addRow(self.auto_new)
         self.restore = QCheckBox("Letzte Sitzung beim Start wiederherstellen")
         self.restore.setChecked(values.get("restore_session", True))
         form.addRow(self.restore)
@@ -353,10 +358,11 @@ class AppSettingsDialog(QDialog):
         return {"use_gpu": self.gpu.isChecked(), "default_preset": self.default_preset.currentText(),
                 "restore_session": self.restore.isChecked(), "watch_folders": self.watch.isChecked(),
                 "detect_cards": self.cards.isChecked(), "context_menu": self.context.isChecked(),
-                "appearance": self.appearance.currentData()}
+                "appearance": self.appearance.currentData(), "auto_new": self.auto_new.isChecked()}
 
 
 SHORTCUTS = [
+    ("A", "Automatisch optimieren (Szene erkennen, empfohlene Korrekturen)"),
     ("G / E", "Galerie / Bearbeiten"), ("← →", "Vorheriges / nächstes Foto"), ("Enter", "Foto bearbeiten"),
     ("1 – 5", "Sterne vergeben"), ("0", "Bewertung entfernen"), ("X", "Ablehnen / Ablehnung aufheben"),
     ("Z", "100 %-Ansicht ein/aus"), ("B (halten)", "Vorher-Ansicht"), ("C", "Zuschneiden"),

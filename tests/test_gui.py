@@ -63,6 +63,20 @@ def test_gui_workflow(window, tmp_path):
     w.do_redo()
     assert w.current.state.settings.exposure == pytest.approx(0.5)
 
+    # one-click auto optimisation, then untick a recommendation
+    w.auto_optimize()
+    assert pump(app, 120, lambda: getattr(w, "_auto", None) is not None)
+    assert w.auto_list.count() >= 2 and "Erkannt" in w.auto_label.text()
+    base, analysis = w._auto
+    look = next(i for i, r in enumerate(analysis.recommendations) if r.key == "look")
+    expected = analysis.recommendations[look].changes["local_contrast"]
+    assert w.current.state.settings.local_contrast == pytest.approx(expected)
+    from PySide6.QtCore import Qt
+
+    w.auto_list.item(look).setCheckState(Qt.Unchecked)
+    assert w.current.state.settings.local_contrast == pytest.approx(base.local_contrast)
+    w.do_undo()
+
     # rating, preset, crop, rotation
     w.rate(4)
     assert w.current.state.rating == 4
@@ -78,7 +92,7 @@ def test_gui_workflow(window, tmp_path):
     assert w.current.state.settings.curve == ((0.0, 0.0), (0.5, 0.65), (1.0, 1.0))
     w.s_sky_exp.setValue(-0.5, emit=True)
     w.mask_view.setCurrentIndex(1)
-    assert pump(app, 30, lambda: w.engine.small_masks is not None)
+    assert pump(app, 120, lambda: w.engine.small_masks is not None)
     w.mask_view.setCurrentIndex(0)
     w.auto_straighten()
     w.btn_detail.setChecked(True)

@@ -12,7 +12,7 @@ from raw_ki import __version__  # noqa: E402
 
 root = Path(SPECPATH)
 models = [(str(p), "models") for p in (root / "models").glob("*.onnx")]
-if len(models) < 3:
+if len(models) < 4:
     raise SystemExit("KI-Modelle fehlen – zuerst  python tools/export_models.py  ausführen.")
 assets = [(str(root / "assets" / "icon.png"), "assets")]
 lensdb = [(str(p), "raw_ki/data/lensfun") for p in (root / "raw_ki" / "data" / "lensfun").glob("*")]

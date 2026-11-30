@@ -7,7 +7,7 @@ PY=${PYTHON:-python3}
 [ -d .venv ] || $PY -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-if [ ! -f models/subject_isnet.onnx ] || [ ! -f models/denoise_scunet.onnx ]; then
+if [ ! -f models/face_yunet.onnx ] || [ ! -f models/denoise_scunet.onnx ]; then
   pip install torch -r requirements-build.txt
   python tools/export_models.py
 fi

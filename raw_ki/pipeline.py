@@ -44,6 +44,8 @@ class Processor:
         self._enhancer_loaded = False
         self._segmenter = None
         self._segmenter_loaded = False
+        self._faces = None
+        self._faces_loaded = False
         self._info_cache: dict[tuple, PhotoInfo] = {}
 
     def set_use_gpu(self, use_gpu: bool):
@@ -90,6 +92,43 @@ class Processor:
                 self._segmenter_loaded = True
             return self._segmenter
 
+    @property
+    def face_detector(self):
+        with self._lock:
+            if not self._faces_loaded:
+                from .autoopt import FACE_MODEL, FaceDetector
+
+                p = model_path(FACE_MODEL)
+                try:
+                    self._faces = FaceDetector(p) if p else None
+                except Exception as e:
+                    log.error("Gesichtserkennung nicht verfügbar: %s", e)
+                    self._faces = None
+                self._faces_loaded = True
+            return self._faces
+
+    def analyze(self, small: np.ndarray, path=None, masks_small=None):
+        """Scene analysis + recommendations for an as-shot preview image."""
+        from . import autoopt
+
+        sky, subject = masks_small if masks_small is not None else self.compute_masks(small)
+        faces = []
+        fd = self.face_detector
+        if fd is not None:
+            try:
+                faces = fd(small)
+            except Exception as e:
+                log.warning("Gesichtserkennung fehlgeschlagen: %s", e)
+        info = self.info(path) if path is not None else None
+        lens = self.lens_for(path) if path is not None else None
+        return autoopt.analyze(small, info, sky, subject, faces, has_lens=lens is not None)
+
+    def auto_settings(self, path, base: Settings | None = None) -> tuple[Settings, object]:
+        """One-click optimisation of a file: (new settings, analysis)."""
+        small = resize_max(load_image(path, half_size=True), 1600)
+        a = self.analyze(small, path)
+        return a.apply(base or Settings()), a
+
     def compute_masks(self, img: np.ndarray, max_size: int = 1600):
         """(sky, subject) masks with the size of ``img`` (subject may be None)."""
         small = resize_max(img, max_size)
@@ -100,6 +139,7 @@ class Processor:
                 subject = seg(small)
             except Exception as e:
                 log.warning("Motiverkennung fehlgeschlagen: %s", e)
+        subject = masks.clean_subject(subject) if subject is not None else None
         sky = masks.sky_mask(small, subject)
         if small.shape[:2] != img.shape[:2]:
             size = (img.shape[1], img.shape[0])

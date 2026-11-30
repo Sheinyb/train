@@ -11,7 +11,7 @@ call .venv\Scripts\activate.bat || goto :error
 python -m pip install --upgrade pip || goto :error
 
 echo === KI-Modelle herunterladen und nach ONNX konvertieren ===
-if not exist models\subject_isnet.onnx (
+if not exist models\face_yunet.onnx (
     pip install torch --index-url https://download.pytorch.org/whl/cpu || goto :error
     pip install -r requirements-build.txt || goto :error
     python tools\export_models.py || goto :error

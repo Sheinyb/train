@@ -40,7 +40,11 @@ def guided_filter(guide: np.ndarray, src: np.ndarray, radius: int, eps: float = 
 
 class SubjectSegmenter:
     def __init__(self, model_path, use_gpu: bool = True):
-        self.session = create_session(model_path, use_gpu)
+        import sys
+
+        # On macOS CoreML splits this network into hundreds of partitions,
+        # which is slower than the CPU – one inference per photo is fast there.
+        self.session = create_session(model_path, use_gpu and sys.platform != "darwin")
         self.input_name = self.session.get_inputs()[0].name
         shape = self.session.get_inputs()[0].shape
         self.size = int(shape[2]) if isinstance(shape[2], int) else MASK_SIZE
@@ -94,12 +98,26 @@ def sky_mask(img: np.ndarray, subject: np.ndarray | None = None) -> np.ndarray:
     n, labels, stats, cents = cv2.connectedComponentsWithStats(cand, connectivity=8)
     keep = np.zeros(n, bool)
     top_band = max(2, int(sh * 0.04))
-    touches_top = np.unique(labels[:top_band])
+    med = float(np.median(gray))
+    p60 = float(np.percentile(gray, 60))
     for i in range(1, n):
         area = stats[i, cv2.CC_STAT_AREA] / (sh * sw)
+        if area < 0.003:
+            continue
+        comp = labels == i
         cy = cents[i][1] / sh
-        if (i in touches_top and area > 0.003) or (area > 0.02 and cy < 0.45):
-            keep[i] = True
+        top_len = float((labels[:top_band] == i).any(axis=0).mean())   # share of the top edge
+        lum = float(gray[comp].mean())
+        blue_share = float(blue[comp].mean())
+        # The sky is (almost) always brighter than the rest of the photo and
+        # sits at the top. Blue regions are trusted more than grey/red ones
+        # (walls, tables, blurred backgrounds look alike).
+        if blue_share > 0.6:
+            ok = (top_len > 0.05 or (area > 0.02 and cy < 0.4)) and lum > 0.8 * med
+        else:
+            # (capped: in very bright, hazy photos the sky cannot be 1.3x brighter)
+            ok = top_len > 0.25 and cy < 0.45 and lum > max(min(1.3 * med, 0.85), p60) and lum > 0.35
+        keep[i] = ok
     core = keep[labels]
     if core.sum() < 0.005 * sh * sw:
         return np.zeros((h, w), np.float32)
@@ -127,6 +145,34 @@ def sky_mask(img: np.ndarray, subject: np.ndarray | None = None) -> np.ndarray:
         big_gray = cv2.cvtColor(img.astype(np.float32), cv2.COLOR_RGB2GRAY)
         mask = np.clip(guided_filter(big_gray, mask, max(2, int(max(h, w) / 500)), 1e-4), 0, 1)
     return mask.astype(np.float32)
+
+
+def clean_subject(m: np.ndarray, min_conf: float = 0.75) -> np.ndarray | None:
+    """Keep only a confident, compact main subject (IS-Net also marks random
+    salient things in landscapes). Returns None if there is no clear subject."""
+    if m is None:
+        return None
+    binm = (m > 0.5).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(binm, connectivity=8)
+    if n <= 1:
+        return None
+    total = m.shape[0] * m.shape[1]
+    keep = np.zeros(n, bool)
+    largest = int(np.argmax(stats[1:, cv2.CC_STAT_AREA])) + 1
+    for i in range(1, n):
+        area = stats[i, cv2.CC_STAT_AREA] / total
+        if area < 0.005:
+            continue
+        conf = float(m[labels == i].mean())
+        x, y, w, h = stats[i, :4]
+        fill = stats[i, cv2.CC_STAT_AREA] / max(w * h, 1)     # thin diagonal strips have a low fill
+        elongated = max(w, h) / max(min(w, h), 1) > 6          # poles, tree trunks, roads
+        if conf >= min_conf and fill > 0.25 and not elongated and (i == largest or area > 0.02):
+            keep[i] = True
+    if not keep.any() or float(m[keep[labels]].sum()) / total < 0.01:
+        return None
+    region = cv2.dilate(keep[labels].astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    return np.where(region, m, 0).astype(np.float32)
 
 
 def apply_masked(img: np.ndarray, s, sky: np.ndarray | None, subject: np.ndarray | None,
