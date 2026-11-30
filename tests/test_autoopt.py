@@ -28,7 +28,7 @@ def test_landscape_recommendations():
     den = next(r for r in a.recommendations if r.key == "denoise")
     assert den.changes == {"denoise": False}            # ISO 100 -> no denoising needed
     s = a.apply(Settings())
-    assert s.local_contrast >= 0.3 and s.lens_enabled
+    assert s.local_contrast > 0 and s.lens_enabled   # landscape: a little clarity
 
 
 def test_night_and_noise():
@@ -103,3 +103,74 @@ def test_clean_subject():
 def test_face_detector_runs():
     fd = autoopt.FaceDetector(__import__("raw_ki.models", fromlist=["model_path"]).model_path("face_yunet.onnx"))
     assert fd(np.zeros((300, 400, 3), np.float32)) == []
+
+
+def test_autotone_shapes_like_lightroom():
+    """Auto tone (calibrated on Lightroom-Auto): lift shadows, hold the mid
+    tones, protect upper mid tones – always a valid, monotone curve."""
+    ramp = np.tile(np.linspace(0, 1, 512, dtype=np.float32)[None, :, None], (60, 1, 3))
+    for img in (ramp, ramp * 0.6):
+        pts, pin, pout = autoopt.autotone(img)
+        assert Settings.from_dict({"curve": pts}).curve is not None
+        xs, ys = zip(*pts)
+        assert list(xs) == sorted(xs) and list(ys) == sorted(ys)
+        assert abs(pout[4] - pin[4]) < 0.5                    # median (L*) unchanged
+        assert pout[2] > pin[2] + 1                           # shadows lifted
+        assert pout[5] < pin[5]                               # upper mid tones held back
+
+
+def test_tone_curve_recommendation_uses_render():
+    img = np.tile(np.linspace(0.02, 0.9, 400, dtype=np.float32)[None, :, None], (300, 1, 3))
+    seen = []
+
+    def render(s):
+        seen.append(s.curve)
+        return img
+    a = autoopt.analyze(img, PhotoInfo(iso=100, exposure=1 / 250, fnumber=8), None, None, [], render=render)
+    rec = next(r for r in a.recommendations if r.key == "curve")
+    assert seen == [None]                                 # fitted on the look *without* a curve
+    assert "Lightroom" in rec.reason
+    assert a.apply(Settings()).curve == Settings.from_dict({"curve": rec.changes["curve"]}).curve
+
+
+def test_exposure_follows_camera_jpeg():
+    """The tone curve expects Lightroom's neutral brightness, which the camera
+    JPEG matches – so the camera brightness is followed fully."""
+    img = np.full((200, 300, 3), 0.25, np.float32)
+    img += np.random.default_rng(3).normal(0, 0.01, img.shape).astype(np.float32)
+    from raw_ki.color import linear_to_srgb, srgb_to_linear
+    cam = linear_to_srgb(np.clip(srgb_to_linear(img) * 2.0, 0, 1))      # camera: one stop brighter
+    a = autoopt.analyze(img, PhotoInfo(iso=200, exposure=1 / 100, fnumber=4), None, None, [],
+                        camera_preview=(cam * 255).astype(np.uint8))
+    assert a.apply(Settings()).exposure == pytest.approx(1.0, abs=0.13)
+    # no camera reference and an ordinary photo: the curve handles brightness
+    a = autoopt.analyze(img, PhotoInfo(iso=200, exposure=1 / 100, fnumber=4), None, None, [])
+    assert a.apply(Settings()).exposure == 0.0
+
+
+def test_evening_room_is_not_night():
+    """α6700 living-room/party photos (EV 3-7) were labelled 'night'."""
+    room = np.full((300, 450, 3), 0.35, np.float32)
+    room[200:] = 0.2                                                  # floor
+    room += np.random.default_rng(4).normal(0, 0.01, room.shape).astype(np.float32)
+    info = PhotoInfo(iso=6400, exposure=1 / 60, fnumber=4)            # EV100 ≈ 3.9
+    names = [n for n, _ in autoopt.analyze(room, info, None, None, []).scenes]
+    assert "Nacht / wenig Licht" not in names
+    street = room.copy()
+    street[:90] = 0.01                                                # black night sky on top
+    names = [n for n, _ in autoopt.analyze(street, info, None, None, []).scenes]
+    assert "Nacht / wenig Licht" in names
+
+
+def test_indoor_wall_is_no_sky():
+    img = np.full((300, 450, 3), 0.3, np.float32)
+    img[:120] = [0.25, 0.35, 0.55]                                    # blue tiles at the top
+    sky = np.zeros(img.shape[:2], np.float32)
+    sky[:120] = 1.0
+    info = PhotoInfo(iso=800, exposure=1 / 30, fnumber=4)             # EV100 ≈ 5.9: a room
+    a = autoopt.analyze(img, info, sky, None, [])
+    assert a.features["sky"] == 0.0
+    assert "Landschaft / Stadtansicht" not in [n for n, _ in a.scenes]
+    window = img.copy()
+    window[:120] = 0.98                                               # a bright window stays "sky"
+    assert autoopt.analyze(window, info, sky, None, []).features["sky"] > 0.3

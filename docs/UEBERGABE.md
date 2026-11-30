@@ -34,7 +34,29 @@ Ausführliche Doku: `README.md`.
 - Szenen über Lichtwert EV100 (Nacht < 5, Innen < 9,5), Himmel muss hell sein und oben anliegen,
   Motivmaske nur kompakt und sicher (`clean_subject`).
 
-## Nächste Aufgabe
+## Kalibrierung gegen Lightroom-Auto (α6700, Ordner `RAW Testbilder`) – erledigt
+- **Referenzen**: Alle „Enhanced“-Dateien sind Lightroom-**Auto** (`AutoToneDigest` in der XMP, WB „Wie Aufnahme“,
+  kein Zuschnitt/keine Masken). Nutzbar: 33 JPG-Paare `NAME.jpg` (unbearbeitet) ↔ `NAME-Enhanced-NR.jpg` (Auto),
+  dazu 5 ARWs (145/149/152/154/155), deren DNG-Vorschau das Auto-Ergebnis zeigt. Die übrigen DNG-Vorschauen sind
+  neutral bzw. nur entrauscht; zu DSC00176–00323 gibt es keine ARWs.
+- **Befund**: Lightroom-Auto ist pro Foto fast genau eine globale Tonkurve (Rest 1,3 L*) + ca. 26 % mehr Chroma.
+  Die alte Ein-Klick-Optimierung war weiter weg als das unbearbeitete Bild (zu hell, zu kontrastreich, Tiefen zu dunkel).
+- **Umgesetzt** (`raw_ki/autoopt.py`): `autotone()` sagt die Kurve aus L*-Perzentilen des gerenderten Looks voraus
+  (Ridge-Regression `AUTOTONE_W`, an der Mitte verankert); `Processor.analyze` übergibt dafür `render`.
+  Look-Standard: KI-Look 0,6, Klarheit/Dynamik 0 (Gitter-Suche). Belichtung folgt dem Kamera-JPEG voll
+  (trifft Lightroom-Neutral auf ±0,1 EV). Himmel nur noch bei Ausfressen/Gegenlicht abdunkeln.
+- **Ergebnis**: ΔE zu Lightroom-Auto auf den 33 Paaren 9,7 → 6,0, direkt aus der ARW (5 Fotos) 7,2 → 6,8.
+  Die Mitteltöne bleiben bewusst stehen: Lightroom hebt bei Nebel Belichtung und Weiß stark an; ein Modell, das
+  das lernte, verschlechterte die anderen Szenen. Ohne Kamera-JPEG keine Belichtungsänderung außer bei sehr
+  dunklen Bildern (dunkler Vordergrund unter großem Himmel war der größte Ausreißer).
+- **Szenen**: Innenräume am Abend (EV 3–7) nicht mehr „Nacht“ (Nacht nur EV < 3 oder dunkler oberer Bildrand);
+  „Himmel“ in Innenräumen nur, wenn ≥ 3× heller als der Raum (Fenster), „Landschaft“ nur bei Außenlicht.
+- **Nachprüfen**: `python tools/calibrate_lightroom.py "C:/RAW Testbilder"` (`--refit` gibt neue `AUTOTONE_W` aus).
+- **Offen / Ideen**: Mehr Auto-Referenzen zu vorhandenen ARWs (z. B. die 17 ARW+DNG-Paare aus Lightroom mit Auto als
+  JPG exportieren) würden die Kurve auf RAW-Eingang prüfbar machen. Die Belichtungsgrenze (+0,5 EV, wenn Lampen
+  ausfressen) greift in Innenräumen oft.
+
+## Ursprüngliche Aufgabe (siehe oben, erledigt)
 Die Auto-Optimierung mit **eigenen α6700-RAWs** im lokalen Ordner `RAW Testbilder` feinjustieren.
 Dort liegen Dateien mit dem Zusatz **„enhanced“** = in Lightroom bearbeitete Referenzen.
 

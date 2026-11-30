@@ -133,8 +133,22 @@ class Processor:
 
             if is_raw(path):
                 cam = load_thumbnail(path, 800, info.orientation if info else 1)
+        def render(s: Settings) -> np.ndarray:
+            """The look before the tone curve (for fitting the auto curve)."""
+            s = s.copy()
+            s.curve = None
+            img = resize_max(small, 800)
+            f = img.shape[0] / small.shape[0]
+            sk = cv2.resize(sky, (img.shape[1], img.shape[0])) if sky is not None and f < 1 else sky
+            sb = cv2.resize(subject, (img.shape[1], img.shape[0])) if subject is not None and f < 1 else subject
+            ln = lens if s.lens_enabled else None
+            out = tone_stage(img, s, ln, (img.shape[1], img.shape[0]))
+            lut = self.predict_lut(out) if s.enhance else None
+            use = masks.uses_masks(s)
+            return look_stage(out, s, lut, None, sk if use else None, sb if use else None)
+
         return autoopt.analyze(small, info, sky, subject, faces, has_lens=lens is not None, corrected=corrected,
-                               camera_preview=cam)
+                               camera_preview=cam, render=render)
 
     def auto_settings(self, path, base: Settings | None = None) -> tuple[Settings, object]:
         """One-click optimisation of a file: (new settings, analysis)."""

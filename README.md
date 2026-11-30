@@ -16,10 +16,11 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - Bildstatistik: Helligkeit, Kontrastumfang, Rauschen in gleichmäßigen Flächen, Farbstich
   - KI-Gesichtserkennung (YuNet) und KI-Motiverkennung (IS-Net)
   - Himmelserkennung und Linienanalyse
-- **Empfohlene Korrekturen**: Entrauschen ein/aus und Stärke, Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Kontrast- bzw. Schattenkurve, Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
+- **Empfohlene Korrekturen**: Entrauschen ein/aus und Stärke, Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Auto-Tonwerte (Tiefen und Lichter wie Lightroom-Auto), Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
 - **Auch für viele Fotos**: Im Rechtsklick-Menü der Galerie, als Option „Neue Fotos automatisch optimieren“ oder per `RawKI-cli --auto`.
 - **Abgestimmt auf echte Fotos**: Die Regeln sind an knapp 300 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt, darunter die frei lizenzierten Beispieldateien von raw.pixls.us (CC0). Ergebnisse daraus:
-  - **Belichtung** richtet sich nach dem in der RAW-Datei eingebetteten Kamera-JPEG. Es ist im Mittel 0,6 Blenden heller als die neutrale Entwicklung.
+  - **Belichtung** richtet sich nach dem in der RAW-Datei eingebetteten Kamera-JPEG. Bei der α6700 trifft es die neutrale Lightroom-Entwicklung auf ±0,1 Blenden genau.
+  - **Auto-Tonwerte**: Lightroom-Auto ist pro Foto praktisch eine einzige Tonkurve. RAW KI sagt diese Kurve aus dem Histogramm voraus (abgeglichen mit 33 Lightroom-Auto-Bearbeitungen von α6700-Fotos): Tiefen aufhellen, Lichter schützen, Mitteltöne halten. Abweichung zu Lightroom-Auto ΔE 6,0 statt 9,7 vorher (direkt aus der ARW: 6,8 statt 7,2).
   - **Entrauschen** wird bis ISO 200 nur bei 7 % der Fotos empfohlen, ab ISO 800 immer.
   - **Weißabgleich**: Der Kamera-Weißabgleich ist im Tageslicht zuverlässig. Automatisch korrigiert wird nur bei Kunstlicht, sonst gibt es höchstens einen Vorschlag.
   - **Begradigen** wird nur automatisch angewendet, wenn Waagerechte und Senkrechte übereinstimmen. Schräge Fassaden lösen keine Korrektur aus.

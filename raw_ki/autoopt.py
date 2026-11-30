@@ -31,6 +31,61 @@ FACE_MODEL = "face_yunet.onnx"
 
 
 # --------------------------------------------------------------------------
+# Adaptive tone curve ("Auto-Tonwerte"), calibrated on Lightroom Classic
+# "Auto" edits of 33 Sony α6700 photos: Lightroom's auto tone is almost
+# exactly one global curve per photo (remaining error 1.3 L*). The curve is
+# predicted from the L* percentiles of the photo as rendered so far:
+#   out(q) = w0 * in(q) + w1 * in(median) + w2 * in(2 %) + w3
+# (ridge regression), then re-anchored at the median. Leave-one-out on the
+# 33 Lightroom pairs: 6.2 ΔE (old one-click result: 9.7, unedited: 6.9).
+# --------------------------------------------------------------------------
+AUTOTONE_Q = (0.5, 2, 10, 25, 50, 75, 90, 98, 99.5)
+AUTOTONE_W = (
+    (0.1729, 0.0407, 0.3139, -0.0628),
+    (0.3220, 0.0865, 0.3220, 0.4066),
+    (0.4452, 0.2150, 0.0797, 0.4899),
+    (0.4263, 0.3181, -0.1000, 1.8264),
+    (0.4101, 0.4101, -0.3273, 6.9207),
+    (0.8630, 0.1414, -0.2549, -0.1417),
+    (0.9703, 0.1116, -0.2665, -3.7577),
+    (0.9538, 0.1357, -0.2580, -1.1020),
+    (0.9303, 0.1467, -0.3240, 2.1007),
+)
+
+
+def _lstar_to_srgb(L):
+    L = np.asarray(L, dtype=np.float64)
+    y = np.where(L > 8, ((L + 16) / 116) ** 3, L / 903.3)
+    return np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.power(np.maximum(y, 0), 1 / 2.4) - 0.055)
+
+
+def autotone(img: np.ndarray) -> tuple[tuple, np.ndarray, np.ndarray]:
+    """(curve control points in sRGB 0..1, input L* percentiles, target L* percentiles)."""
+    small = img
+    if max(img.shape[:2]) > 800:
+        f = 800 / max(img.shape[:2])
+        small = cv2.resize(img, (max(1, round(img.shape[1] * f)), max(1, round(img.shape[0] * f))),
+                           interpolation=cv2.INTER_AREA)
+    L = cv2.cvtColor(np.clip(small, 0, 1).astype(np.float32), cv2.COLOR_RGB2Lab)[..., 0]
+    pin = np.percentile(L, AUTOTONE_Q)
+    w = np.asarray(AUTOTONE_W)
+    pout = w[:, 0] * pin + w[:, 1] * pin[4] + w[:, 2] * pin[1] + w[:, 3]
+    # Keep the mid tones where the exposure step put them: the brightness
+    # Lightroom picks did not generalise between scene types (fog scenes from
+    # 5 RAWs got 0.8 EV too dark), the shape of shadows/highlights did.
+    q = np.asarray(AUTOTONE_Q, dtype=np.float64)
+    pout = pout + (pin[4] - pout[4]) * np.exp(-((q - 50) / 40) ** 2)
+    pout = np.maximum.accumulate(np.clip(pout, 0, 100))
+    xs, ys = _lstar_to_srgb(pin), _lstar_to_srgb(pout)
+    pts = [(0.0, 0.0)]
+    for x, y in zip(xs, ys):
+        if 0.01 < x < 0.99 and x - pts[-1][0] > 0.02:
+            pts.append((round(float(x), 4), round(float(max(y, pts[-1][1])), 4)))
+    pts.append((1.0, 1.0))
+    return tuple(pts), pin, pout
+
+
+# --------------------------------------------------------------------------
 # Faces (YuNet, OpenCV Zoo, MIT licence)
 # --------------------------------------------------------------------------
 class FaceDetector:
@@ -152,6 +207,13 @@ def _features(img: np.ndarray, info: PhotoInfo | None, sky, subject, faces) -> d
             ev_ = math.log2(info.fnumber ** 2 / info.exposure) - math.log2(info.iso / 100)
         if not blue_sky and ((iso_ >= 1000 and float(np.median(lum)) < 0.08) or (ev_ is not None and ev_ < 5)):
             f["sky"], sky = 0.0, None
+        # Indoors (light value of rooms) a "sky" is a window – or a wall/tiles
+        # that only look like one (seen on α6700 party/living-room photos).
+        # Keep it only if it is clearly brighter than the room, like a window.
+        if sky is not None and ev_ is not None and ev_ < 8:
+            m_ = sky > 0.5
+            if m_.any() and (~m_).any() and float(np.median(lum[m_])) < 3 * float(np.median(lum[~m_])):
+                f["sky"], sky = 0.0, None
     f["fg_median"] = f["median"]
     f["fg_p999"] = f["p999"]
     if sky is not None and f["sky"] > 0.02:
@@ -200,6 +262,8 @@ def _features(img: np.ndarray, info: PhotoInfo | None, sky, subject, faces) -> d
         elif 80 < a < 100:
             nv += 1
     f["lines_v"], f["lines_h"] = nv, nh
+    top = lum[: max(1, h // 5)]
+    f["top_dark"] = bool(float(np.median(top)) < 0.35 * max(float(np.median(lum[h // 2:])), 1e-4))
     f["tilt"], f["tilt_sources"] = detect_angle_ex(img)
     if info is not None:
         f.update(iso=info.iso, shutter=info.exposure, fnumber=info.fnumber, focal=info.focal,
@@ -217,7 +281,10 @@ def _classify(f: dict) -> list[tuple[str, float]]:
     ev = f.get("ev100")
     dark = f["median"] < 0.04
     if ev is not None:
-        night = ev < 5 or (ev < 7 and dark)
+        # Rooms in the evening have the same light value as streets at night
+        # (EV 3-7). Only a dark top (night sky) tells them apart; a dark median
+        # is no help (lamps in the photo keep the auto brightness low).
+        night = ev < 3 or (ev < 6 and f.get("top_dark", False))
     else:
         night = (iso >= 3200 and f["median"] < 0.12) or (dark and (iso >= 1600 or shutter >= 1 / 15)) \
             or f["median"] < 0.012
@@ -245,7 +312,8 @@ def _classify(f: dict) -> list[tuple[str, float]]:
         s.append(("Hoher Kontrast (heller Himmel)", 0.55))
     if ((f["lines_v"] + f["lines_h"] >= 12 and f["lines_v"] >= 4) or f["lines_total"] >= 30) and f["green"] < 0.4:
         s.append(("Architektur", min(1.0, 0.4 + (f["lines_v"] + f["lines_h"]) / 60)))
-    if f["sky"] > 0.12 and "Sonnenuntergang" not in names():
+    outdoor_sky = ev is None or ev >= 8 or 170 < f.get("sky_hue", 0) < 260   # bright windows are no landscape
+    if f["sky"] > 0.12 and "Sonnenuntergang" not in names() and outdoor_sky:
         s.append(("Landschaft / Stadtansicht", min(1.0, 0.4 + f["sky"])))
     if f["green"] > 0.3 and not shallow:
         s.append(("Natur / Grün", min(1.0, 0.3 + f["green"])))
@@ -269,7 +337,6 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     arch = "Architektur" in names
     sunset = "Sonnenuntergang" in names
     backlit = "Gegenlicht" in names
-    contrast_sky = "Hoher Kontrast (heller Himmel)" in names or "Hoher Kontrast (Tageslicht)" in names
     flat = "Flau / dunstig" in names
     bright = "Hell / Schnee" in names
 
@@ -295,19 +362,25 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     ev = math.log2(target / med)
     cam_ev = f.get("camera_ev")
     if cam_ev is not None:
-        # Calibrated on 31 RAWs of 25 Sony bodies: the camera JPEG is on median
-        # 0.63 EV brighter than the neutral development. Follow the camera
-        # (part of its brightness comes from its tone curve, hence 0.8).
-        ev = 0.8 * cam_ev
+        # The adaptive tone curve (see autotone) expects a "neutral" rendering
+        # as Lightroom shows it before editing. Calibrated on 17 α6700 RAWs:
+        # the embedded camera JPEG matches that brightness (±0.1 EV), the
+        # LibRaw auto brightness does not (-1.9 .. +1.1 EV) -> follow the camera.
+        ev = cam_ev
+    else:
+        # Without a camera reference the tone curve sets the brightness
+        # (tested on 33 Lightroom edits: a median target made it worse);
+        # only very dark photos as a whole are pre-corrected (a dark
+        # foreground under a big sky is not – Lightroom kept those).
+        ev_all = math.log2(target / max(f["median"], 1e-4))
+        ev = ev_all * 0.5 if ev_all > 2.0 else 0.0
     # do not blow out highlights – a bright sky is darkened separately
     sky_handled = f["sky"] > 0.04
     headroom = math.log2(1.0 / max(f["fg_p999"] if sky_handled else f["p999"], 1e-3))
     if ev > 0:
         ev = min(ev, max(headroom, 0.0) + 0.5)
-    else:
-        ev *= 0.7    # bright daylight photos may stay bright: darken carefully
-    ev = float(np.clip(ev, -1.0, 1.5 if not night else 1.0))
-    if abs(ev) >= 0.4:   # below half a stop the camera exposure is kept
+    ev = float(np.clip(ev, -1.5, 2.0 if not night else 1.5))
+    if abs(ev) >= 0.25:   # below a quarter stop the camera exposure is kept
         where = "Vordergrund" if f["sky"] > 0.02 else "Bild"
         why = (f"wie von der Kamera gemessen ({'heller' if ev > 0 else 'dunkler'} als die neutrale Entwicklung)"
                if cam_ev is not None else
@@ -337,45 +410,43 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
                  f"graue Flächen wirken {what} – Häkchen setzen, falls es kein gewollter Look ist"),
                 {"wb_temp": round(temp), "wb_tint": round(tint)}, enabled=auto))
 
-    # -- look per scene
-    look = {"enhance": True, "enhance_strength": 0.6, "local_contrast": 0.2, "vibrance": 0.15, "saturation": 0.0}
-    why = "ausgewogener Standard"
+    # -- look per scene. Calibrated against Lightroom "Auto" (33 photos): the
+    # AI look at 0.6 plus the adaptive tone curve came closest; extra clarity
+    # and vibrance made photos harsher and more colourful than Lightroom
+    # (grid search: ΔE 5.9 without, 6.3-7.5 with). Scenes only nudge it.
+    look = {"enhance": True, "enhance_strength": 0.6, "local_contrast": 0.0, "vibrance": 0.0, "saturation": 0.0}
+    why = "ausgewogener Standard (abgestimmt auf Lightroom-Auto)"
     if landscape or arch:
-        look.update(enhance_strength=0.75, local_contrast=0.35 if arch else 0.3, vibrance=0.25)
-        why = "Landschaft/Architektur: mehr Klarheit und Farbe"
+        look.update(local_contrast=0.1 if arch else 0.05, vibrance=0.05)
+        why = "Landschaft/Architektur: etwas mehr Klarheit"
     if portrait:
-        look.update(enhance_strength=0.5, local_contrast=0.05, vibrance=0.05, saturation=-0.03)
+        look.update(enhance_strength=0.5, saturation=-0.03)
         why = "Porträt: weiche Haut, natürliche Farben"
     if night:
-        look.update(enhance_strength=0.5, local_contrast=0.1, vibrance=0.1)
+        look.update(enhance_strength=0.5)
         why = "wenig Licht: zurückhaltend, damit kein Rauschen verstärkt wird"
     if sunset:
-        look.update(enhance_strength=0.7, vibrance=0.25, local_contrast=0.2)
+        look.update(enhance_strength=0.7, vibrance=0.15)
         why = "Sonnenuntergang: warme Farben betonen"
     if flat:
-        look["local_contrast"] = max(look["local_contrast"], 0.3)
-        why += "; flaues Bild: mehr Klarheit"
+        look["local_contrast"] = max(look["local_contrast"], 0.1)
+        why += "; flaues Bild: etwas mehr Klarheit"
     recs.append(Recommendation("look", "KI-Look & Klarheit", why, look))
-
-    # -- tone curve
-    if flat and not night:
-        recs.append(Recommendation("curve", "Kontrastkurve", f"geringer Kontrastumfang ({f['range_ev']:.1f} Blenden)",
-                                   {"curve": ((0.0, 0.0), (0.25, 0.21), (0.75, 0.8), (1.0, 1.0))}))
-    elif (f["clip_lo"] > 0.04 or contrast_sky or backlit) and (f["clip_hi"] < 0.02 or backlit) and not night:
-        recs.append(Recommendation("curve", "Schatten aufhellen", "großer Helligkeitsunterschied – dunkle "
-                                   f"Bildteile ({f['clip_lo'] * 100:.0f} % fast schwarz) werden aufgehellt",
-                                   {"curve": ((0.0, 0.0), (0.12, 0.17), (0.5, 0.53), (1.0, 1.0))}))
+    # (the tone curve is added in analyze(), it needs the rendered look)
 
     # -- sky
     if f["sky"] > 0.04:
         ch = {}
         why = []
-        if f.get("sky_lum", 0) > 0.35 or f.get("sky_clip", 0) > 0.02 or backlit or contrast_sky:
+        # The auto tone curve already holds back bright skies; compared with
+        # Lightroom-Auto (33 photos) extra sky darkening only paid off for
+        # (nearly) clipped skies and backlight.
+        if f.get("sky_clip", 0) > 0.02 or backlit:
             ch["sky_exposure"] = -0.5 if (f.get("sky_clip", 0) > 0.05 or backlit) else -0.3
             why.append("heller Himmel wird abgedunkelt")
         if f.get("sky_sat", 0) > 0.12 and not sunset:
-            ch["sky_saturation"] = 0.2
-            why.append("Blau kräftiger")
+            ch["sky_saturation"] = 0.1
+            why.append("Blau etwas kräftiger")
         if sunset:
             ch["sky_saturation"], ch["sky_temp"] = 0.2, 10.0
             why.append("Abendrot betonen")
@@ -412,11 +483,33 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     return recs
 
 
+def _tone_rec(pre: np.ndarray) -> Recommendation | None:
+    pts, pin, pout = autotone(pre)
+    if len(pts) <= 2 or max(abs(y - x) for x, y in pts) < 0.01:
+        return None
+    shadows, mid, lights = pout[2] - pin[2], pout[4] - pin[4], pout[7] - pin[7]
+    why = []
+    if shadows > 1.5:
+        why.append("Tiefen aufgehellt")
+    elif shadows < -1.5:
+        why.append("Tiefen kräftiger")
+    if abs(mid) > 1.5:
+        why.append("Mitteltöne " + ("heller" if mid > 0 else "dunkler"))
+    if lights < -1.5:
+        why.append("Lichter geschützt")
+    elif lights > 1.5:
+        why.append("Lichter heller")
+    text = ", ".join(why) or "Tonwerte feinjustiert"
+    return Recommendation("curve", "Auto-Tonwerte", f"{text} (wie Lightroom-Auto)", {"curve": pts})
+
+
 def analyze(img: np.ndarray, info: PhotoInfo | None = None, sky=None, subject=None, faces=None,
             has_lens: bool = False, corrected: np.ndarray | None = None,
-            camera_preview: np.ndarray | None = None) -> Analysis:
+            camera_preview: np.ndarray | None = None, render=None) -> Analysis:
     """``img``: sRGB preview (e.g. 1600 px, as developed), masks with the same size.
-    ``corrected``: lens-corrected version for line analysis (optional)."""
+    ``corrected``: lens-corrected version for line analysis (optional).
+    ``render(settings) -> image``: renders ``img`` with settings (used to fit the
+    tone curve on the final look); without it only exposure/WB are simulated."""
     faces = faces or []
     f = _features(img, info, sky, subject, faces)
     if corrected is not None:
@@ -430,4 +523,20 @@ def analyze(img: np.ndarray, info: PhotoInfo | None = None, sky=None, subject=No
         if cam_l > 1e-4 and own_l > 1e-4:
             f["camera_ev"] = math.log2(cam_l / own_l)
     scenes = _classify(f)
-    return Analysis(scenes, f, _recommend(f, scenes, has_lens))
+    a = Analysis(scenes, f, _recommend(f, scenes, has_lens))
+    try:
+        s = a.apply(Settings())
+        s.curve = None
+        if render is not None:
+            pre = render(s)
+        else:
+            from .color import linear_to_srgb, wb_gains
+
+            pre = linear_to_srgb(np.clip(srgb_to_linear(img) * (wb_gains(s.wb_temp, s.wb_tint)
+                                                               * np.float32(2.0 ** s.exposure)), 0, 1))
+        rec = _tone_rec(pre)
+        if rec is not None:
+            a.recommendations.append(rec)
+    except Exception as e:  # never let the curve break the one-click optimisation
+        log.warning("Auto-Tonwerte fehlgeschlagen: %s", e)
+    return a
