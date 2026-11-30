@@ -53,6 +53,33 @@ AUTOTONE_W = (
 )
 
 
+# --------------------------------------------------------------------------
+# Camera profiles. The rules in this module were calibrated on Sony (α6700 + Lightroom
+# references); that is the default and must stay as it is. Brand profiles
+# only change what was measured on that brand.
+# --------------------------------------------------------------------------
+DEFAULT_PROFILE = {"name": "Sony/Standard", "ev_min": -1.5, "iso_scale": 1.0, "camera_ref": "neutral"}
+
+
+def camera_profile(info: PhotoInfo | None) -> dict:
+    """Calibration differences per camera brand (default: the Sony calibration)."""
+    if info is None or "canon" not in (info.make or "").lower():
+        return DEFAULT_PROFILE
+    from .lens import camera_crop
+
+    full_frame = camera_crop(info) < 1.2
+    # Calibrated on 31 EOS R8 RAWs of the dpreview sample gallery:
+    # * Canon corrects RF lenses in the camera (the RF 24-50 at 24 mm has black
+    #   corners in the raw data) -> the camera-JPEG brightness is compared with
+    #   the lens-corrected development, else photos came out up to 1 EV too bright.
+    # * Dark scenes: the camera JPEG was up to 2.1 EV darker than the LibRaw
+    #   auto brightness (clock at ISO 4000: 1.6 EV too bright with -1.5 EV).
+    # * Full frame: R8 at ISO 1600 is as clean as the a6700 at ISO 800
+    #   (measured noise), so the ISO hint for denoising counts half.
+    return {"name": "Canon" + (" Vollformat" if full_frame else " APS-C"), "ev_min": -2.5,
+            "iso_scale": 0.5 if full_frame else 1.0, "camera_ref": "lens_corrected"}
+
+
 def _lstar_to_srgb(L):
     L = np.asarray(L, dtype=np.float64)
     y = np.where(L > 8, ((L + 16) / 116) ** 3, L / 903.3)
@@ -345,12 +372,14 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     bright = "Hell / Schnee" in names
 
     # -- noise: driven by measured noise, ISO as a hint
+    prof = f.get("profile", DEFAULT_PROFILE)
     sigma, iso = f["noise"], f.get("iso", 0) or 0
     # Calibrated on 297 Sony sample RAWs (preview scale): ISO 100 ≈ 1.2e-3,
     # ISO 400 ≈ 1.9e-3, ISO 1600 ≈ 2.7e-3, ISO 6400 ≈ 4.1e-3, ISO 25600 ≈ 12.6e-3
     strength = float(np.clip((sigma - 0.0022) / 0.004, 0, 1))
-    if iso >= 800:
-        strength = max(strength, min(1.0, 0.3 + iso / 8000))
+    iso_eff = iso * prof["iso_scale"]
+    if iso_eff >= 800:
+        strength = max(strength, min(1.0, 0.3 + iso_eff / 8000))
     if strength >= 0.25:
         recs.append(Recommendation("denoise", "KI-Entrauschen", f"Rauschen erkannt (ISO {iso or '?'}, "
                                    f"Rauschmaß {sigma * 1000:.1f})", {"denoise": True,
@@ -387,7 +416,7 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
         # the frame otherwise left photos up to 1.7 EV too dark (dpreview
         # α6700 sample, party photos). Without a reference: careful.
         ev = min(ev, max(headroom, 0.0) + (1.5 if cam_ev is not None else 0.5))
-    ev = float(np.clip(ev, -1.5, 2.0 if not night else 1.5))
+    ev = float(np.clip(ev, f.get("profile", DEFAULT_PROFILE)["ev_min"], 2.0 if not night else 1.5))
     if abs(ev) >= 0.25:   # below a quarter stop the camera exposure is kept
         where = "Vordergrund" if f["sky"] > 0.02 else "Bild"
         why = (f"wie von der Kamera gemessen ({'heller' if ev > 0 else 'dunkler'} als die neutrale Entwicklung)"
@@ -513,13 +542,17 @@ def _tone_rec(pre: np.ndarray) -> Recommendation | None:
 
 def analyze(img: np.ndarray, info: PhotoInfo | None = None, sky=None, subject=None, faces=None,
             has_lens: bool = False, corrected: np.ndarray | None = None,
-            camera_preview: np.ndarray | None = None, render=None) -> Analysis:
+            camera_preview: np.ndarray | None = None, render=None,
+            lens_corrected: np.ndarray | None = None) -> Analysis:
     """``img``: sRGB preview (e.g. 1600 px, as developed), masks with the same size.
     ``corrected``: lens-corrected version for line analysis (optional).
+    ``lens_corrected``: ``img`` with vignetting + distortion corrected; the
+    camera-JPEG brightness is compared with it when the camera profile says so.
     ``render(settings) -> image``: renders ``img`` with settings (used to fit the
     tone curve on the final look); without it only exposure/WB are simulated."""
     faces = faces or []
     f = _features(img, info, sky, subject, faces)
+    f["profile"] = prof = camera_profile(info)
     if corrected is not None:
         f["tilt"], f["tilt_sources"] = detect_angle_ex(corrected)
     if camera_preview is not None:
@@ -527,7 +560,8 @@ def analyze(img: np.ndarray, info: PhotoInfo | None = None, sky=None, subject=No
         # wanted the photo (metering, scene mode, DRO).
         cam = camera_preview.astype(np.float32) / (255.0 if camera_preview.dtype == np.uint8 else 1.0)
         cam_l = float(np.median(srgb_to_linear(cam).mean(axis=2)))
-        own_l = float(np.median(srgb_to_linear(img).mean(axis=2)))
+        own = lens_corrected if (prof["camera_ref"] == "lens_corrected" and lens_corrected is not None) else img
+        own_l = float(np.median(srgb_to_linear(own).mean(axis=2)))
         if cam_l > 1e-4 and own_l > 1e-4:
             f["camera_ev"] = math.log2(cam_l / own_l)
     scenes = _classify(f)

@@ -22,6 +22,7 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - **Belichtung** richtet sich nach dem in der RAW-Datei eingebetteten Kamera-JPEG. Bei der α6700 trifft es die neutrale Lightroom-Entwicklung auf ±0,1 Blenden genau.
   - **Auto-Tonwerte**: Lightroom-Auto ist pro Foto praktisch eine einzige Tonkurve. RAW KI sagt diese Kurve aus dem Histogramm voraus (abgeglichen mit 33 Lightroom-Auto-Bearbeitungen von α6700-Fotos): Tiefen aufhellen, Lichter schützen, Mitteltöne halten. Abweichung zu Lightroom-Auto ΔE 6,0 statt 9,7 vorher (direkt aus der ARW: 6,8 statt 7,2).
   - **Entrauschen** wird bis ISO 200 nur bei 7 % der Fotos empfohlen, ab ISO 800 immer.
+  - **Canon**: eigenes Kameraprofil, abgestimmt an 31 RAWs der EOS R8 (dpreview-Galerie): Belichtungsbezug am objektivkorrigierten Bild (RF-Objektive werden in der Kamera korrigiert), Vollformat rauscht eine Blende weniger. Die Sony-Abstimmung bleibt davon unberührt.
   - **Weißabgleich**: Der Kamera-Weißabgleich ist im Tageslicht zuverlässig. Automatisch korrigiert wird nur bei Kunstlicht, sonst gibt es höchstens einen Vorschlag.
   - **Begradigen** wird nur automatisch angewendet, wenn Waagerechte und Senkrechte übereinstimmen. Schräge Fassaden lösen keine Korrektur aus.
 

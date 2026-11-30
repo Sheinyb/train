@@ -147,8 +147,15 @@ class Processor:
             use = masks.uses_masks(s)
             return look_stage(out, s, lut, None, sk if use else None, sb if use else None)
 
+        lens_corrected = None
+        if cam is not None and lens is not None and autoopt.camera_profile(info)["camera_ref"] == "lens_corrected":
+            try:   # like the camera JPEG: vignetting and distortion corrected
+                g = make_geometry(small.shape[1], small.shape[0], Settings(), lens)
+                lens_corrected = g.apply(tone_stage(small, Settings(), lens, (small.shape[1], small.shape[0])))
+            except Exception as e:
+                log.debug("Objektivkorrigierter Belichtungsbezug nicht möglich: %s", e)
         return autoopt.analyze(small, info, sky, subject, faces, has_lens=lens is not None, corrected=corrected,
-                               camera_preview=cam, render=render)
+                               camera_preview=cam, render=render, lens_corrected=lens_corrected)
 
     def auto_settings(self, path, base: Settings | None = None) -> tuple[Settings, object]:
         """One-click optimisation of a file: (new settings, analysis)."""

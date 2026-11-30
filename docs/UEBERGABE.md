@@ -72,16 +72,19 @@ Ausführliche Doku: `README.md`.
 
 ## Canon EOS R8 / Canon- und Sigma-Objektive – erledigt
 - **RAW**: CR3/CR2 entwickelt LibRaw (rawpy ≥ 0.28 = LibRaw 0.22, kennt EOS R8 samt Farbmatrix).
-  Neu: `metadata.py` liest CR3-Metadaten aus den Boxen CMT1 (Kamera, Ausrichtung) und CMT2 (EXIF) – vorher
-  hatte jede CR3 weder ISO noch Objektiv (Szenen, Entrauschen, Objektivkorrektur liefen ins Leere).
+  `metadata.py` liest CR3-Metadaten aus den Boxen CMT1 (Kamera, Ausrichtung) und CMT2 (EXIF).
 - **Objektive**: lensfun `mil-canon.xml`, `slr-canon.xml`, `slr-sigma.xml`, aktualisiertes `mil-sigma.xml`
-  (≈ 450 Objektive). `lens.camera_mount()` ordnet die Kamera einem Bajonett zu (lensfun-Kameraliste, sonst Regeln),
-  `MOUNT_FITS` erlaubt übliche Adapter, Fremdhersteller-Spiegellose teilen Profile über E/L/RF/Z/X.
-  `_CRITICAL` verhindert Verwechslungen (DN/DC/DG, II/III/IV, STM, Art/C/S, RF/EF/-S/-M). Canon-Crop 1,6 bzw. 1,0.
-- **Geprüft** mit einer echten CR3 (EOS R7 + RF-S 18-150): Metadaten, Profil mit Verzeichnung/Vignette/CA,
-  Auto-Optimierung, Export. Eine echte R8-Datei lag nicht vor (raw.pixls.us brauchte eine Freigabe).
-  Auffällig: Ergebnis ≈ 0,6 EV heller als das Canon-JPEG (bei Sony ≈ 0,5) – mit Lightroom-Referenzen
-  von Canon-Fotos nachkalibrieren (`tools/calibrate_lightroom.py`).
+  (≈ 450 Objektive). `lens.camera_mount()` ordnet die Kamera einem Bajonett zu, `MOUNT_FITS` erlaubt Adapter,
+  `_CRITICAL` verhindert Verwechslungen (DN/DC/DG, II/III/IV, STM, Art/C/S, RF/EF/-S/-M).
+- **Kalibrierung Canon** an 31 EOS-R8-RAWs der dpreview-Galerie 1916332853 (6 RF-Objektive, ISO 100–16000;
+  eine Galeriedatei ist auf dem Server defekt). Eigenes Profil `autoopt.camera_profile()`, Sony bleibt Standard:
+  Kamera-Belichtungsbezug am objektivkorrigierten Bild (RF-Objektive haben im RAW schwarze Ecken – vorher bis
+  1 EV zu hell), Belichtung bis −2,5 EV, Vollformat-ISO zählt beim Entrauschen halb (R8 ISO 1600 ≈ a6700 ISO 800).
+  Ergebnis gegenüber Canon-JPEG: Ø +0,48 → +0,26 EV, |EV| 0,51 → 0,34, ΔE 13,8 → 12,0.
+- **Sony unverändert nachgewiesen**: identische Ein-Klick-Ergebnisse für alle 74 Sony-Testdateien (Prüfsumme über
+  Einstellungen, Szenen, Empfehlungen), Lightroom-Abgleich weiter ΔE 5,96.
+- **Offen**: keine Lightroom-Referenzen für Canon (nur Kamera-JPEG); dunkle Szenen werden durch die Auto-Tonkurve
+  heller als das Canon-JPEG (wie Lightroom-Auto).
 
 ## Ursprüngliche Aufgabe (siehe oben, erledigt)
 Die Auto-Optimierung mit **eigenen α6700-RAWs** im lokalen Ordner `RAW Testbilder` feinjustieren.
