@@ -68,7 +68,11 @@ def test_sidecar_roundtrip_and_fallback(tmp_path):
 
 def test_export_options_validation():
     o = ExportOptions.from_dict({"jpeg_quality": "500", "format": "GIF", "max_size": "-3", "web_copy": "true"})
-    assert o.jpeg_quality == 100 and o.format == "JPG" and o.max_size == 0 and o.web_copy is True
+    assert o.quality == 100 and o.formats == ["JPG"] and o.max_size == 0 and o.web_copy is True
+    o = ExportOptions.from_dict({"format": "JPG+TIFF", "formats": None})
+    assert o.formats == ["JPG"]   # explicit (broken) formats win, then fallback
+    assert ExportOptions.from_dict({"format": "JPG+TIFF"}).formats == ["JPG", "TIFF16"]
+    assert ExportOptions.from_dict({"formats": "HEIC,XYZ,JPG"}).formats == ["HEIC", "JPG"]
 
 
 # --------------------------------------------------------------- metadata

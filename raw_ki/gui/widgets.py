@@ -388,3 +388,149 @@ def busy_cursor(on: bool):
         QApplication.setOverrideCursor(QCursor(Qt.BusyCursor))
     else:
         QApplication.restoreOverrideCursor()
+
+
+class CurveEditor(QWidget):
+    """Tone curve: click to add a point, drag to move, double-click or
+    right-click a point to remove it. ``changed`` while dragging,
+    ``committed`` on release."""
+    changed = Signal(object)
+    committed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(220, 220)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.points = [(0.0, 0.0), (1.0, 1.0)]
+        self._drag = None
+        self._hist = None
+        self.setMouseTracking(True)
+
+    def sizeHint(self):
+        return QSize(260, 240)
+
+    def heightForWidth(self, w):
+        return w
+
+    def set_points(self, pts):
+        self.points = [tuple(p) for p in pts] if pts else [(0.0, 0.0), (1.0, 1.0)]
+        self.update()
+
+    def set_histogram(self, hist):
+        self._hist = hist
+        self.update()
+
+    def _area(self) -> QRectF:
+        s = min(self.width(), self.height()) - 12
+        return QRectF((self.width() - s) / 2, 6, s, s)
+
+    def _to_px(self, p):
+        a = self._area()
+        return QPointF(a.left() + p[0] * a.width(), a.bottom() - p[1] * a.height())
+
+    def _from_px(self, pos):
+        a = self._area()
+        return (min(max((pos.x() - a.left()) / a.width(), 0.0), 1.0),
+                min(max((a.bottom() - pos.y()) / a.height(), 0.0), 1.0))
+
+    def _hit(self, pos):
+        for i, p in enumerate(self.points):
+            q = self._to_px(p)
+            if abs(q.x() - pos.x()) < 9 and abs(q.y() - pos.y()) < 9:
+                return i
+        return None
+
+    def paintEvent(self, _):
+        from ..color import curve_table
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        a = self._area()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.PANEL2))
+        p.drawRoundedRect(a, 4, 4)
+        if self._hist is not None:
+            h = self._hist[3] if self._hist.shape[0] > 3 else self._hist.mean(0)
+            peak = max(float(np.percentile(h, 99)), 1e-6)
+            path = QPainterPath(QPointF(a.left(), a.bottom()))
+            for i, v in enumerate(h):
+                path.lineTo(a.left() + a.width() * i / (len(h) - 1), a.bottom() - min(1, v / peak) * a.height() * 0.9)
+            path.lineTo(a.right(), a.bottom())
+            c = QColor(theme.TEXT_DIM)
+            c.setAlpha(70)
+            p.fillPath(path, c)
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        for i in (1, 2, 3):
+            p.drawLine(QPointF(a.left() + a.width() * i / 4, a.top()), QPointF(a.left() + a.width() * i / 4, a.bottom()))
+            p.drawLine(QPointF(a.left(), a.top() + a.height() * i / 4), QPointF(a.right(), a.top() + a.height() * i / 4))
+        p.setPen(QPen(QColor(theme.TEXT_DIM), 1, Qt.DashLine))
+        p.drawLine(a.bottomLeft(), a.topRight())
+        table = curve_table(self.points, 256)
+        if table is None:
+            table = np.linspace(0, 1, 256)
+        path = QPainterPath(self._to_px((0, table[0])))
+        for i, v in enumerate(table):
+            path.lineTo(self._to_px((i / 255, float(v))))
+        p.setPen(QPen(QColor(theme.ACCENT), 2))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        p.setBrush(QColor(theme.TEXT))
+        p.setPen(QPen(QColor(theme.ACCENT), 1.5))
+        for pt in self.points:
+            p.drawEllipse(self._to_px(pt), 4.5, 4.5)
+
+    def mousePressEvent(self, e):
+        pos = e.position()
+        i = self._hit(pos)
+        if e.button() == Qt.RightButton:
+            if i is not None and 0 < i < len(self.points) - 1:
+                del self.points[i]
+                self._emit(True)
+            return
+        if i is None:
+            pt = self._from_px(pos)
+            self.points.append(pt)
+            self.points.sort()
+            i = self.points.index(pt)
+        self._drag = i
+        self._emit(False)
+
+    def mouseMoveEvent(self, e):
+        if self._drag is None:
+            self.setCursor(Qt.PointingHandCursor if self._hit(e.position()) is not None else Qt.CrossCursor)
+            return
+        x, y = self._from_px(e.position())
+        i = self._drag
+        lo = self.points[i - 1][0] + 0.01 if i > 0 else 0.0
+        hi = self.points[i + 1][0] - 0.01 if i < len(self.points) - 1 else 1.0
+        if i == 0:
+            x = 0.0 if len(self.points) > 1 and self.points[0][0] == 0.0 else min(x, hi)
+        elif i == len(self.points) - 1:
+            x = 1.0 if self.points[-1][0] == 1.0 else max(x, lo)
+        else:
+            x = min(max(x, lo), hi)
+        self.points[i] = (x, y)
+        self._emit(False)
+
+    def mouseReleaseEvent(self, e):
+        if self._drag is not None:
+            self._drag = None
+            self._emit(True)
+
+    def mouseDoubleClickEvent(self, e):
+        i = self._hit(e.position())
+        if i is not None and 0 < i < len(self.points) - 1:
+            del self.points[i]
+            self._emit(True)
+        elif i is None and len(self.points) > 2:
+            pass
+
+    def reset(self):
+        self.points = [(0.0, 0.0), (1.0, 1.0)]
+        self._emit(True)
+
+    def _emit(self, commit):
+        self.update()
+        self.changed.emit(list(self.points))
+        if commit:
+            self.committed.emit()

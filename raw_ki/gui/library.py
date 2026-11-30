@@ -30,6 +30,7 @@ class PhotoItem:
     thumb_requested: bool = False
     busy: str = ""          # e.g. "Export …"
     error: str = ""
+    series: object = None   # series.SeriesInfo
 
     @property
     def name(self):
@@ -182,6 +183,10 @@ class GalleryModel(QAbstractListModel):
                 lines += [x for x in (item.info.camera, item.info.lens, item.info.exposure_text()) if x]
             if item.state.exported:
                 lines.append(f"Exportiert: {item.state.exported}")
+            if item.series is not None:
+                sr = item.series
+                lines.append(f"Serie {sr.group}, Foto {sr.index}/{sr.size} – Schärfe {sr.sharpness * 100:.0f} %"
+                             + (" (schärfstes)" if sr.best else ""))
             if item.error:
                 lines.append(item.error)
             return "\n".join(lines)
@@ -195,6 +200,7 @@ class GalleryFilter(QSortFilterProxyModel):
         self.show_rejected = True
         self.text = ""
         self.sort_key = "name"
+        self.best_of_series = False
 
     def set_filter(self, **kw):
         for k, v in kw.items():
@@ -212,6 +218,8 @@ class GalleryFilter(QSortFilterProxyModel):
         if self.min_rating > 0 and r < self.min_rating:
             return False
         if self.text and self.text.lower() not in str(item.path).lower():
+            return False
+        if self.best_of_series and item.series is not None and not item.series.best:
             return False
         return True
 
@@ -273,6 +281,9 @@ class GalleryDelegate(QStyledItemDelegate):
             badges.append(("✔", "#5cb85c"))
         if item.busy:
             badges.append(("⏳", theme.TEXT))
+        if item.series is not None:
+            badges.append(("◎" if item.series.best else f"{item.series.index}", theme.ACCENT if item.series.best
+                           else theme.TEXT_DIM))
         f = QFont(p.font())
         f.setPointSizeF(9)
         p.setFont(f)
@@ -297,9 +308,12 @@ class GalleryDelegate(QStyledItemDelegate):
             p.setPen(QColor(theme.BORDER))
             p.drawText(sr.adjusted(p.fontMetrics().horizontalAdvance("★" * rating), 0, 0, 0),
                        Qt.AlignLeft | Qt.AlignVCenter, "★" * (5 - rating))
-            if item.info and item.info.iso:
+            right = f"ISO {item.info.iso}" if item.info and item.info.iso else ""
+            if item.series is not None:
+                right = f"Serie {item.series.group} · {item.series.index}/{item.series.size}"
+            if right:
                 p.setPen(QColor(theme.TEXT_DIM))
-                p.drawText(sr, Qt.AlignRight | Qt.AlignVCenter, f"ISO {item.info.iso}")
+                p.drawText(sr, Qt.AlignRight | Qt.AlignVCenter, right)
         elif item.state.rating > 0:
             p.setPen(QColor(theme.ACCENT))
             p.drawText(QRect(int(r.left()) + 8, int(r.bottom()) - 20, int(r.width()), 16),

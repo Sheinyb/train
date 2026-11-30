@@ -1,6 +1,8 @@
 # RAW KI – Sony-Alpha-RAWs mit lokaler KI entrauschen und verbessern
 
-Windows-Programm für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`). Alles läuft lokal auf dem PC, es wird kein Foto hochgeladen. Wenn vorhanden, nutzt RAW KI die Grafikkarte (DirectML: NVIDIA, AMD und Intel).
+Programm für **Windows und macOS** für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`). Alles läuft lokal auf dem Rechner, es wird kein Foto hochgeladen. Die KI nutzt die Grafikkarte: unter Windows über DirectML (NVIDIA, AMD, Intel), auf dem Mac über CoreML (GPU und Neural Engine).
+
+Auf dem Mac sieht RAW KI wie ein natives Programm aus: macOS-Bedienelemente, automatisch Hell/Dunkel und System-Akzentfarbe, Menüleiste oben, ⌘-Kurzbefehle, „Öffnen mit …“ im Finder. Unter Windows gibt es ein eigenes dunkles oder helles Design.
 
 ## Funktionen
 
@@ -11,27 +13,60 @@ Windows-Programm für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`). Alles l
   1. Sony-Kameras speichern die Korrekturdaten des angesetzten Objektivs in jeder ARW-Datei. RAW KI liest sie aus und funktioniert damit für alle Sony-E-Objektive und praktisch alle Autofokus-Objektive anderer Hersteller (Sigma, Tamron, Samyang, Viltrox, Zeiss …).
   2. Fehlen diese Daten, sucht RAW KI das Objektiv in der lensfun-Datenbank (145 E-Mount-Objektive).
 - **Weißabgleich** über Temperatur und Tönung oder per **Pipette**, dazu **Belichtung**, **Klarheit**, **Dynamik** und **Sättigung** (bis Schwarzweiß).
-- **Drehen** in 90°-Schritten, **Begradigen** und **Zuschneiden** mit Seitenverhältnissen und Drittel-Raster.
+- **Drehen** in 90°-Schritten, **Begradigen** (auch **automatisch** anhand von Horizont und Kanten) und **Zuschneiden** mit Seitenverhältnissen und Drittel-Raster.
+- **Gradationskurve** mit frei setzbaren Punkten über dem Histogramm.
+- **KI-Masken für gezielte Anpassungen**:
+  - **Motiv**: Das Netz IS-Net erkennt das Hauptobjekt bzw. die Person, die sich dann gezielt aufhellen, schärfen oder in der Sättigung ändern lässt.
+  - **Himmel**: Eine Bildanalyse erkennt den Himmel. Er lässt sich abdunkeln, kräftigen oder wärmer/kühler machen.
+  - Die Maske kann zur Kontrolle farbig angezeigt werden.
+- **HDR** aus Belichtungsreihen: Ausrichten mit Subpixel-Genauigkeit und Exposure Fusion.
+- **Panorama** aus überlappenden Fotos, mit automatischem Beschnitt der Ränder.
 
 **Komfort**
 - **Galerie** mit Miniaturen, **Sternen** (1–5), **Ablehnen** (X), Filtern, Suche und Sortierung.
+- **Serien erkennen**: Ähnliche Fotos (Serienbilder) werden gruppiert und das schärfste markiert. Auf Wunsch lassen sich die übrigen mit einem Klick ablehnen, und ein Filter zeigt nur das beste Foto je Serie.
 - **Einstellungen pro Foto**: Sie werden automatisch neben dem RAW als `*.rawki.json` gespeichert. Auf schreibgeschützten Karten landen sie im App-Datenordner.
 - **Rückgängig/Wiederholen** in beliebig vielen Schritten.
 - **Presets**: Natürlich, Kräftig, High-ISO/Nacht, Landschaft, Porträt, Schwarzweiß und eigene. Ein Preset lässt sich als Standard für neue Fotos festlegen.
 - **Stapelverarbeitung**: Einstellungen kopieren und einfügen (wahlweise nur Entrauschen, Look, Weißabgleich, Objektiv oder Zuschnitt), auf mehrere markierte Fotos übertragen und Presets auf eine Auswahl anwenden.
-- **Export** als JPG (mit EXIF und sRGB-Profil), 16-Bit-TIFF oder beides. Dazu kommen eine optionale Web-Kopie, ein Dateinamen-Schema (`{date}_{name}` …) und ein Filter nach Bewertung. Der Export läuft im Hintergrund weiter, während du bearbeitest.
+- **Export in 11 Formaten**, auch mehrere gleichzeitig (siehe Tabelle unten). Dazu kommen ein Text-**Wasserzeichen**, eine optionale Web-Kopie, ein Dateinamen-Schema (`{date}_{name}` …) und ein Filter nach Bewertung. Der Export läuft im Hintergrund weiter, während du bearbeitest.
 - **SD-Karten-Import**: Eingesteckte Karten werden erkannt, neue Fotos in Datumsordner kopiert und Duplikate übersprungen.
 - **Ordner überwachen**: Neue Dateien erscheinen automatisch in der Galerie. Dazu gibt es *Zuletzt geöffnet* und eine Wiederherstellung der letzten Sitzung.
 - **Windows-Integration**: Installer mit Startmenü- und Desktop-Symbol, Explorer-Rechtsklick *„In RAW KI öffnen“* und *„Mit RAW KI als JPG exportieren“*.
 
+## Exportformate
+
+| Format | Farbtiefe | Qualität und Einsatz |
+|---|---|---|
+| **JPEG** | 8 Bit | Läuft überall. Bei Qualität 90–95 praktisch verlustfrei für das Auge (ca. 5–12 MB bei 26 MP). |
+| **HEIC/HEIF** | 10 Bit | Apple-Standard. Etwa halb so groß wie JPEG, feinere Verläufe. Windows braucht die HEIF-Erweiterung. |
+| **AVIF** | 8 Bit | Sehr klein, ideal fürs Web. In älteren Programmen nicht lesbar. |
+| **JPEG XL** | 8 Bit | Moderner JPEG-Nachfolger, bei Qualität 100 verlustfrei. Läuft auf macOS/iOS, in Photoshop und Lightroom. |
+| **WebP** | 8 Bit | Web-Format, bei Qualität 100 verlustfrei. |
+| **PNG** | 8 / 16 Bit | Verlustfrei, groß. 16 Bit eignet sich als Austauschformat. |
+| **TIFF** | 8 / 16 Bit | Verlustfrei. **16 Bit ist die beste Wahl zum Weiterbearbeiten**, 8 Bit für den Druck. |
+| **TIFF 32 Bit Gleitkomma** | 32 Bit | Lineares Licht für HDR-Programme und Compositing, sehr groß. |
+| **JPEG 2000** | 8 Bit | Archivformat, kaum noch verbreitet. |
+
+Im Export-Fenster steht zu jedem Format ein Infotext, und der Qualitätsregler zeigt an, was die gewählte Stufe bedeutet. Mit `RawKI-cli --list-formats` erscheint dieselbe Übersicht in der Kommandozeile.
+
+OpenEXR fehlt, weil die verwendete OpenCV-Version es nicht schreiben kann; *TIFF 32 Bit Gleitkomma* übernimmt diese Rolle. DNG wird nicht erzeugt, weil RAW KI fertig entwickelte Bilder ausgibt.
+
 ## Installation
 
-1. Auf GitHub unter **Actions → Windows-Build** den neuesten erfolgreichen Lauf öffnen. Unten gibt es zwei Downloads:
-   - **RawKI-Setup**: Installer, empfohlen.
-   - **RawKI-portable**: Ordner zum Entpacken, ohne Installation.
-   
-   Bei einem Release (Tag `v…`) liegen beide Dateien unter *Releases*.
-2. Setup ausführen. Windows SmartScreen meldet eventuell „Unbekannter Herausgeber“: *Weitere Informationen → Trotzdem ausführen*.
+Unter **Actions → Build** auf GitHub den neuesten erfolgreichen Lauf öffnen. Unten gibt es die Downloads. Bei einem Release (Tag `v…`) liegen sie unter *Releases*.
+
+**Windows**
+- **RawKI-Windows-Setup**: Installer, empfohlen. SmartScreen meldet eventuell „Unbekannter Herausgeber“: *Weitere Informationen → Trotzdem ausführen*.
+- **RawKI-Windows-portable**: Ordner zum Entpacken, ohne Installation.
+
+**macOS** (ab macOS 12, Apple Silicon M1–M4)
+- **RawKI-macOS**: DMG öffnen und *RAW KI* in *Programme* ziehen.
+- Beim ersten Start meldet macOS, dass die App nicht von einem verifizierten Entwickler stammt, weil sie keine Apple-Signatur hat. Abhilfe:
+  - **Rechtsklick → Öffnen → Öffnen**, oder
+  - *Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen*, oder
+  - im Terminal: `xattr -dr com.apple.quarantine "/Applications/RAW KI.app"`.
+- Für Intel-Macs gibt es keinen fertigen Build. Dort läuft das Programm aus dem Quellcode (siehe unten).
 
 ## Bedienung
 
@@ -43,11 +78,13 @@ Windows-Programm für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`). Alles l
 | **Z** | 100 %-Ansicht (vorher ins Bild klicken, um die Stelle zu wählen) |
 | **B** (halten) | Vorher-Ansicht |
 | **C / W** | Zuschneiden / Pipette |
+| **Strg+Umschalt+A** | Automatisch begradigen |
+| **Strg+Umschalt+H / P / S** | HDR / Panorama / Serien erkennen |
 | **Strg+Z / Strg+Y** | Rückgängig / Wiederholen |
 | **Strg+Umschalt+C / V** | Einstellungen kopieren / einfügen |
 | **Strg+E / Strg+I** | Exportieren / Speicherkarte importieren |
 
-Ein Doppelklick auf einen Regler setzt ihn zurück. Ein Rechtsklick in der Galerie öffnet das Menü für Stapelfunktionen.
+Auf dem Mac steht ⌘ statt Strg. Ein Doppelklick auf einen Regler setzt ihn zurück. Ein Rechtsklick in der Galerie öffnet das Menü für Stapelfunktionen.
 
 ### Geschwindigkeit
 
@@ -57,17 +94,21 @@ Eine α6700-Aufnahme hat 26 Megapixel. Das KI-Entrauschen dauert mit Grafikkarte
 
 ```bat
 RawKI-cli.exe D:\Fotos\Urlaub -o D:\Fotos\JPG --max-size 4000 -p "Landschaft"
-RawKI-cli.exe D:\Fotos -r --min-rating 3 -f JPG+TIFF --name "{date}_{name}"
+RawKI-cli.exe D:\Fotos -r --min-rating 3 -f JPG,HEIC,TIFF16 --name "{date}_{name}" --watermark "© Max"
+RawKI-cli.exe --list-formats
 RawKI-cli.exe --help
 ```
 
-Fotos, die in der App bearbeitet wurden, werden mit ihren eigenen Einstellungen exportiert.
+Fotos, die in der App bearbeitet wurden, werden mit ihren eigenen Einstellungen exportiert. Auf dem Mac liegt das Programm unter `"/Applications/RAW KI.app/Contents/MacOS/RawKI-cli"`.
 
 ## Selbst bauen
 
-Voraussetzung ist Python 3.11 oder 3.12 von python.org. Danach `build_windows.bat` ausführen. Das Skript lädt die KI-Gewichte, konvertiert sie nach ONNX und baut `dist\RawKI\RawKI.exe`. Den Installer erzeugt `iscc installer\rawki.iss` (Inno Setup 6).
+Voraussetzung ist Python 3.11 oder 3.12.
 
-Unter Linux/macOS (nur CPU):
+- **Windows**: `build_windows.bat` ausführen. Das Skript lädt die KI-Gewichte, konvertiert sie nach ONNX und baut `dist\RawKI\RawKI.exe`. Den Installer erzeugt `iscc installer\rawki.iss` (Inno Setup 6).
+- **macOS**: `./build_macos.sh` ausführen. Das ergibt `dist/RAW KI.app` und ein DMG; das funktioniert auch auf Intel-Macs.
+
+Direkt aus dem Quellcode (z. B. Linux):
 
 ```bash
 pip install torch einops onnx && python tools/export_models.py
@@ -82,6 +123,11 @@ Tests: `python -m pytest`. Mit `RAW_KI_TEST_ARW=pfad/zu/foto.ARW` läuft zusätz
 raw_ki/raw_io.py       RAW lesen (rawpy/LibRaw), Miniaturen, JPG/TIFF schreiben (atomar)
 raw_ki/metadata.py     EXIF + eingebettete Sony-Objektivkorrektur lesen
 raw_ki/lens.py         Objektivprofile (Sony eingebettet, lensfun)
+raw_ki/masks.py        KI-Motivmaske (IS-Net), Himmelsmaske, lokale Anpassungen
+raw_ki/autostraighten.py  Horizont-/Kantenerkennung
+raw_ki/merge.py        HDR (Exposure Fusion) und Panorama
+raw_ki/series.py       Serienerkennung und Schärfebewertung
+raw_ki/export_formats.py  Exportformate mit Qualitätsinfos, Wasserzeichen
 raw_ki/geometry.py     Verzeichnung, CA, Begradigen, Zuschnitt in einem Schritt
 raw_ki/denoise.py      KI-Entrauschen in Kacheln (ONNX Runtime, GPU mit CPU-Fallback)
 raw_ki/enhance.py      KI-3D-LUT, Klarheit, Dynamik
@@ -92,11 +138,14 @@ raw_ki/gui/            Oberfläche (PySide6): Galerie, Bearbeiten, Dialoge
 installer/rawki.iss    Windows-Installer
 ```
 
-Protokoll und Programmdaten liegen unter `%LOCALAPPDATA%\RawKI` (*Hilfe → Protokolldatei öffnen*).
+Protokoll und Programmdaten liegen unter `%LOCALAPPDATA%\RawKI` bzw. auf dem Mac unter `~/Library/Application Support/RawKI` (*Hilfe → Protokolldatei öffnen*).
+
+Windows und macOS teilen sich denselben Code. Plattformspezifisch sind nur wenige Stellen: Design, Kontextmenü bzw. Finder-Integration, Installer bzw. DMG und der GPU-Zugang (DirectML bzw. CoreML).
 
 ## Lizenzen
 
 - SCUNet: © Kai Zhang et al., Apache 2.0
 - Image-Adaptive-3DLUT: © Hui Zeng et al., Apache 2.0
+- IS-Net / DIS (Motiverkennung): © Xuebin Qin et al., Apache 2.0; ONNX-Fassung aus dem rembg-Projekt (MIT)
 - lensfun-Objektivdatenbank (`raw_ki/data/lensfun`): CC BY-SA 3.0
 - Die eingebetteten Sony-Korrekturdaten werden nach dem Verfahren von darktable ausgewertet.

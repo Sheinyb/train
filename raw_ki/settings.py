@@ -20,6 +20,9 @@ GROUPS = {
     "look": ("KI-Look & Licht", ["enhance", "enhance_strength", "exposure", "local_contrast", "vibrance", "saturation"]),
     "wb": ("Weißabgleich", ["wb_temp", "wb_tint"]),
     "lens": ("Objektivkorrektur", ["lens_enabled", "lens_distortion", "lens_vignetting", "lens_ca", "lens_autoscale"]),
+    "curve": ("Gradationskurve", ["curve"]),
+    "masks": ("KI-Masken (Himmel & Motiv)", ["sky_exposure", "sky_saturation", "sky_temp",
+                                            "subject_exposure", "subject_clarity", "subject_saturation"]),
     "geometry": ("Drehen & Zuschnitt", ["rotate90", "angle", "crop", "crop_aspect"]),
 }
 
@@ -46,17 +49,27 @@ class Settings:
     angle: float = 0.0                 # straighten, degrees -45..45
     crop: tuple | None = None          # (x, y, w, h) normalised, after rotation
     crop_aspect: str = "Frei"
+    curve: tuple | None = None         # ((x, y), ...) control points, None = linear
+    sky_exposure: float = 0.0          # EV
+    sky_saturation: float = 0.0
+    sky_temp: float = 0.0
+    subject_exposure: float = 0.0      # EV
+    subject_clarity: float = 0.0
+    subject_saturation: float = 0.0
 
     _RANGES = {
         "denoise_strength": (0, 1), "enhance_strength": (0, 1), "exposure": (-3, 3),
         "local_contrast": (0, 1), "vibrance": (-1, 1), "saturation": (-1, 1),
         "wb_temp": (-100, 100), "wb_tint": (-100, 100), "lens_distortion": (0, 1.5),
         "lens_vignetting": (0, 1.5), "angle": (-45, 45),
+        "sky_exposure": (-2, 2), "sky_saturation": (-1, 1), "sky_temp": (-100, 100),
+        "subject_exposure": (-2, 2), "subject_clarity": (0, 1), "subject_saturation": (-1, 1),
     }
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["crop"] = list(self.crop) if self.crop else None
+        d["curve"] = [list(p) for p in self.curve] if self.curve else None
         return d
 
     @classmethod
@@ -73,6 +86,8 @@ class Settings:
             try:
                 if f.name == "crop":
                     v = _valid_crop(v)
+                elif f.name == "curve":
+                    v = valid_curve(v)
                 elif isinstance(cur, bool):
                     v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
                 elif isinstance(cur, int):
@@ -105,6 +120,26 @@ class Settings:
         return self.to_dict() == Settings().to_dict()
 
 
+def valid_curve(v):
+    """Sorted control points in [0, 1]; None for a missing/linear curve."""
+    if not v:
+        return None
+    pts = []
+    for p in v:
+        x, y = float(p[0]), float(p[1])
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        pts.append((min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)))
+    pts.sort()
+    out = []
+    for p in pts:  # unique x
+        if not out or p[0] - out[-1][0] > 1e-3:
+            out.append(p)
+    if len(out) < 2 or out == [(0.0, 0.0), (1.0, 1.0)]:
+        return None
+    return tuple(out)
+
+
 def _valid_crop(v):
     if not v:
         return None
@@ -119,16 +154,20 @@ def _valid_crop(v):
 class ExportOptions:
     """Global export options (not per photo)."""
     out_dir: str = ""                  # "" = subfolder next to the RAWs
-    subfolder: str = "KI_JPG"
+    subfolder: str = "KI_Export"
     name_template: str = "{name}_ki"
-    format: str = "JPG"                # JPG | TIFF | JPG+TIFF
-    jpeg_quality: int = 95
+    formats: list = field(default_factory=lambda: ["JPG"])   # keys of export_formats.FORMATS
+    quality: int = 92                  # for lossy formats
     max_size: int = 0                  # longest side, 0 = full resolution
     web_copy: bool = False             # additional small JPG in subfolder "Web"
     web_size: int = 2048
     min_rating: int = 0                # only export photos with >= stars
     skip_rejected: bool = True
     use_gpu: bool = True
+    watermark_text: str = ""
+    watermark_pos: str = "unten rechts"
+    watermark_size: float = 3.0        # % of the short side
+    watermark_opacity: float = 0.6
 
     def to_dict(self):
         return asdict(self)
@@ -136,19 +175,37 @@ class ExportOptions:
     @classmethod
     def from_dict(cls, d):
         o = cls()
+        if not isinstance(d, dict):
+            return o
+        d = dict(d)
+        if "jpeg_quality" in d and "quality" not in d:   # settings of version 2.0
+            d["quality"] = d["jpeg_quality"]
+        if "format" in d and "formats" not in d:
+            from .export_formats import LEGACY
+
+            d["formats"] = LEGACY.get(str(d["format"]), ["JPG"])
         for f in fields(cls):
-            if isinstance(d, dict) and f.name in d:
-                try:
-                    cur = getattr(o, f.name)
-                    v = d[f.name]
-                    v = (str(v).lower() in ("1", "true") if not isinstance(v, bool) else v) if isinstance(cur, bool) else type(cur)(v)
-                    setattr(o, f.name, v)
-                except (TypeError, ValueError):
-                    pass
-        o.jpeg_quality = min(max(o.jpeg_quality, 30), 100)
+            if f.name not in d:
+                continue
+            try:
+                cur = getattr(o, f.name)
+                v = d[f.name]
+                if isinstance(cur, bool):
+                    v = v if isinstance(v, bool) else str(v).lower() in ("1", "true")
+                elif isinstance(cur, list):
+                    v = [str(x) for x in (v if isinstance(v, (list, tuple)) else str(v).split(","))]
+                else:
+                    v = type(cur)(v)
+                setattr(o, f.name, v)
+            except (TypeError, ValueError):
+                pass
+        from .export_formats import FORMATS
+
+        o.formats = [k for k in dict.fromkeys(o.formats) if k in FORMATS] or ["JPG"]
+        o.quality = min(max(o.quality, 30), 100)
         o.max_size = max(0, o.max_size)
-        if o.format not in ("JPG", "TIFF", "JPG+TIFF"):
-            o.format = "JPG"
+        o.watermark_size = min(max(o.watermark_size, 0.5), 20.0)
+        o.watermark_opacity = min(max(o.watermark_opacity, 0.05), 1.0)
         return o
 
 
@@ -164,9 +221,13 @@ BUILTIN_PRESETS: dict[str, dict] = {
     "Landschaft": {"enhance_strength": 0.9, "local_contrast": 0.4, "vibrance": 0.35},
     "Porträt": {"denoise_strength": 0.9, "enhance_strength": 0.6, "local_contrast": 0.05, "vibrance": 0.0,
                 "wb_temp": 5.0},
+    "Kontrastreich (S-Kurve)": {"enhance_strength": 0.7, "local_contrast": 0.3,
+                                "curve": [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]]},
+    "Matt / Film": {"enhance_strength": 0.5, "vibrance": -0.1, "saturation": -0.15,
+                    "curve": [[0, 0.08], [0.3, 0.3], [0.75, 0.76], [1, 0.95]]},
     "Schwarzweiß": {"enhance_strength": 0.7, "local_contrast": 0.35, "saturation": -1.0, "vibrance": 0.0},
 }
-PRESET_KEYS = GROUPS["denoise"][1] + GROUPS["look"][1] + GROUPS["wb"][1]
+PRESET_KEYS = GROUPS["denoise"][1] + GROUPS["look"][1] + GROUPS["wb"][1] + GROUPS["curve"][1]
 
 
 def preset_settings(values: dict, base: Settings | None = None) -> Settings:

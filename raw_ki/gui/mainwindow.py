@@ -27,7 +27,7 @@ from .dialogs import AppSettingsDialog, ExportDialog, HelpDialog, ImportDialog, 
 from .jobs import JobRunner
 from .library import GalleryDelegate, GalleryFilter, GalleryModel, ItemRole, Library, PhotoItem
 from .preview import PreviewEngine
-from .widgets import Histogram, ImageView, Notice, Section, ValueSlider
+from .widgets import CurveEditor, Histogram, ImageView, Notice, Section, ValueSlider
 
 log = logging.getLogger(__name__)
 MAX_UNDO = 100
@@ -116,7 +116,7 @@ class MainWindow(QMainWindow):
 
     def _load_app_cfg(self) -> dict:
         d = {"use_gpu": True, "default_preset": "Ausgewogen (Standard)", "restore_session": True,
-             "watch_folders": True, "detect_cards": True}
+             "watch_folders": True, "detect_cards": True, "appearance": "auto"}
         for k, v in self._qs_dict("app").items():
             if k in d:
                 d[k] = (str(v).lower() in ("true", "1")) if isinstance(d[k], bool) else str(v)
@@ -172,6 +172,14 @@ class MainWindow(QMainWindow):
         self.a_help = A("Tastenkürzel", lambda: HelpDialog(self).exec(), "F1")
         self.a_log = A("Protokolldatei öffnen", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_file()))))
         self.a_about = A("Über RAW KI", self._about)
+        self.a_prefs.setMenuRole(QAction.PreferencesRole)
+        self.a_about.setMenuRole(QAction.AboutRole)
+        self.a_quit.setMenuRole(QAction.QuitRole)
+        self.a_hdr = A("HDR aus Belichtungsreihe …", self.make_hdr, "Ctrl+Shift+H")
+        self.a_pano = A("Panorama erstellen …", self.make_panorama, "Ctrl+Shift+P")
+        self.a_series = A("Serien erkennen", self.find_series, "Ctrl+Shift+S")
+        self.a_series_reject = A("In Serien: alle außer dem schärfsten ablehnen", self.reject_series)
+        self.a_autoangle = A("Automatisch begradigen", self.auto_straighten, "Ctrl+Shift+A")
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -198,6 +206,9 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Ansicht")
         for a in (self.a_gallery, self.a_edit, None, self.a_detail, self.a_crop, self.a_pipette, None, self.a_full):
             m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Werkzeuge")
+        for a in (self.a_hdr, self.a_pano, None, self.a_series, self.a_series_reject, None, self.a_autoangle):
+            m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Hilfe")
         for a in (self.a_help, self.a_log, self.a_about):
             m.addAction(a)
@@ -206,6 +217,7 @@ class MainWindow(QMainWindow):
         # ---- toolbar
         tb = self.addToolBar("Werkzeuge")
         tb.setMovable(False)
+        self.setUnifiedTitleAndToolBarOnMac(True)
         tb.setIconSize(QSize(18, 18))
         self.tab_gallery = QToolButton(text="▦  Galerie", checkable=True)
         self.tab_edit = QToolButton(text="✎  Bearbeiten", checkable=True)
@@ -269,6 +281,8 @@ class MainWindow(QMainWindow):
             self.f_rating.addItem(t, i)
         self.f_rejected = QCheckBox("Abgelehnte zeigen")
         self.f_rejected.setChecked(True)
+        self.f_best = QCheckBox("Nur Bestes je Serie")
+        self.f_best.setToolTip("Erst „Werkzeuge → Serien erkennen“ ausführen")
         self.f_sort = QComboBox()
         self.f_sort.addItem("Sortierung: Ordner/Name", "name")
         self.f_sort.addItem("Sortierung: Aufnahmedatum", "date")
@@ -279,7 +293,9 @@ class MainWindow(QMainWindow):
         self.thumb_size.setFixedWidth(140)
         self.count_label = QLabel()
         self.count_label.setObjectName("dim")
-        for w in (self.search, self.f_rating, self.f_rejected, self.f_sort):
+        self.btn_series = QPushButton("◎ Serien erkennen")
+        self.btn_series.setToolTip("Ähnliche Fotos (Serienbilder) gruppieren und das schärfste markieren")
+        for w in (self.search, self.f_rating, self.f_rejected, self.f_best, self.f_sort, self.btn_series):
             bar.addWidget(w)
         bar.addStretch(1)
         bar.addWidget(self.count_label)
@@ -438,6 +454,43 @@ class MainWindow(QMainWindow):
                                                 "-100 = Schwarzweiß"))
         pl.addWidget(sec)
 
+        sec = Section("Gradationskurve", expanded=False)
+        self.curve = sec.add(CurveEditor())
+        row = QHBoxLayout()
+        hint = QLabel("Klicken: Punkt · Ziehen: ändern · Rechtsklick: löschen")
+        hint.setObjectName("dim")
+        hint.setWordWrap(True)
+        self.btn_curve_reset = QPushButton("Linear")
+        row.addWidget(hint, 1)
+        row.addWidget(self.btn_curve_reset)
+        sec.add_layout(row)
+        pl.addWidget(sec)
+
+        sec = Section("KI-Masken: Himmel && Motiv", expanded=False)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Maske zeigen"))
+        self.mask_view = QComboBox()
+        self.mask_view.addItem("aus", "")
+        self.mask_view.addItem("Himmel (rot markiert)", "sky")
+        self.mask_view.addItem("Motiv (grün markiert)", "subject")
+        row.addWidget(self.mask_view, 1)
+        sec.add_layout(row)
+        t = QLabel("Himmel")
+        t.setObjectName("dim")
+        sec.add(t)
+        self.s_sky_exp = sec.add(ValueSlider("Belichtung", -2, 2, 0, 0.05, lambda v: f"{v:+.2f} EV",
+                                             "Himmel abdunkeln (−) oder aufhellen (+)"))
+        self.s_sky_sat = sec.add(ValueSlider("Sättigung", -1, 1, 0, 0.01, lambda v: f"{v * 100:+.0f}"))
+        self.s_sky_temp = sec.add(ValueSlider("Temperatur", -100, 100, 0, 1, lambda v: f"{v:+.0f}"))
+        t = QLabel("Motiv (Hauptobjekt / Person)")
+        t.setObjectName("dim")
+        sec.add(t)
+        self.s_sub_exp = sec.add(ValueSlider("Belichtung", -2, 2, 0, 0.05, lambda v: f"{v:+.2f} EV",
+                                             "Motiv aufhellen, z. B. bei Gegenlicht"))
+        self.s_sub_clar = sec.add(ValueSlider("Klarheit", 0, 1, 0, 0.01, lambda v: f"{v * 100:.0f} %"))
+        self.s_sub_sat = sec.add(ValueSlider("Sättigung", -1, 1, 0, 0.01, lambda v: f"{v * 100:+.0f}"))
+        pl.addWidget(sec)
+
         sec = Section("Objektivkorrektur")
         self.lens_label = QLabel("–")
         self.lens_label.setWordWrap(True)
@@ -458,6 +511,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.btn_rot_r)
         sec.add_layout(row)
         self.s_angle = sec.add(ValueSlider("Begradigen", -45, 45, 0, 0.1, lambda v: f"{v:+.1f}°"))
+        self.btn_auto_angle = sec.add(QPushButton("⟂ Automatisch begradigen (Horizont/Kanten)"))
         row = QHBoxLayout()
         self.aspect = QComboBox()
         self.aspect.addItems(list(ASPECTS))
@@ -495,6 +549,8 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(lambda t: self._set_filter(text=t))
         self.f_rating.currentIndexChanged.connect(lambda _: self._set_filter(min_rating=self.f_rating.currentData()))
         self.f_rejected.toggled.connect(lambda v: self._set_filter(show_rejected=v))
+        self.f_best.toggled.connect(lambda v: self._set_filter(best_of_series=v))
+        self.btn_series.clicked.connect(self.find_series)
         self.f_sort.currentIndexChanged.connect(lambda _: self._set_filter(sort_key=self.f_sort.currentData()))
         self.thumb_size.valueChanged.connect(self._thumb_size)
         self.library.itemsAdded.connect(lambda _: self._update_count())
@@ -518,13 +574,19 @@ class MainWindow(QMainWindow):
 
         # edit controls
         for s in (self.s_denoise, self.s_temp, self.s_tint, self.s_exposure, self.s_enhance, self.s_local,
-                  self.s_vibrance, self.s_saturation, self.s_dist, self.s_vig, self.s_angle):
+                  self.s_vibrance, self.s_saturation, self.s_dist, self.s_vig, self.s_angle, self.s_sky_exp,
+                  self.s_sky_sat, self.s_sky_temp, self.s_sub_exp, self.s_sub_clar, self.s_sub_sat):
             s.valueChanged.connect(self._on_edit)
             s.committed.connect(self._commit)
         for c in (self.cb_denoise, self.cb_enhance, self.cb_lens, self.cb_ca, self.cb_autoscale):
             c.toggled.connect(self._on_edit)
             c.toggled.connect(self._commit)
         self.btn_wb_reset.clicked.connect(lambda: self._set_fields(wb_temp=0.0, wb_tint=0.0))
+        self.curve.changed.connect(self._curve_changed)
+        self.curve.committed.connect(self._commit)
+        self.btn_curve_reset.clicked.connect(self.curve.reset)
+        self.mask_view.currentIndexChanged.connect(lambda _: self.engine.set_mask_overlay(self.mask_view.currentData()))
+        self.btn_auto_angle.clicked.connect(self.auto_straighten)
         self.btn_rot_l.clicked.connect(lambda: self._rotate(-1))
         self.btn_rot_r.clicked.connect(lambda: self._rotate(1))
         self.btn_crop_reset.clicked.connect(lambda: self._set_fields(crop=None, angle=0.0, crop_aspect="Frei"))
@@ -839,6 +901,7 @@ class MainWindow(QMainWindow):
             return
         self._last_result = res
         self.histogram.set_data(res["hist"], res["clip"])
+        self.curve.set_histogram(res["hist"])
         self._refresh_views()
 
     def _refresh_views(self):
@@ -977,6 +1040,13 @@ class MainWindow(QMainWindow):
             self.cb_ca.setChecked(s.lens_ca)
             self.cb_autoscale.setChecked(s.lens_autoscale)
             self.s_angle.setValue(s.angle)
+            self.curve.set_points(s.curve)
+            self.s_sky_exp.setValue(s.sky_exposure)
+            self.s_sky_sat.setValue(s.sky_saturation)
+            self.s_sky_temp.setValue(s.sky_temp)
+            self.s_sub_exp.setValue(s.subject_exposure)
+            self.s_sub_clar.setValue(s.subject_clarity)
+            self.s_sub_sat.setValue(s.subject_saturation)
             self.aspect.setCurrentText(s.crop_aspect if s.crop_aspect in ASPECTS else "Frei")
             for w in (self.s_denoise,):
                 w.setEnabled(s.denoise)
@@ -1003,7 +1073,32 @@ class MainWindow(QMainWindow):
         s.lens_ca = self.cb_ca.isChecked()
         s.lens_autoscale = self.cb_autoscale.isChecked()
         s.angle = self.s_angle.value()
+        s.sky_exposure = self.s_sky_exp.value()
+        s.sky_saturation = self.s_sky_sat.value()
+        s.sky_temp = self.s_sky_temp.value()
+        s.subject_exposure = self.s_sub_exp.value()
+        s.subject_clarity = self.s_sub_clar.value()
+        s.subject_saturation = self.s_sub_sat.value()
         return s
+
+    def _curve_changed(self, pts):
+        if self._loading_ui or self.current is None:
+            return
+        from ..settings import valid_curve
+
+        s = self.current.state.settings.copy()
+        s.curve = valid_curve(pts)
+        self._apply(s, commit=False)
+
+    def auto_straighten(self):
+        if self.current is None:
+            return
+        a = self.engine.auto_angle(self.current.state.settings)
+        if a is None:
+            self.statusBar().showMessage("Keine eindeutigen Horizont- oder Kantenlinien gefunden.", 5000)
+            return
+        self._set_fields(angle=float(a))
+        self.statusBar().showMessage(f"Automatisch begradigt: {a:+.2f}°", 5000)
 
     def _on_edit(self, *_):
         if self._loading_ui or self.current is None:
@@ -1201,16 +1296,19 @@ class MainWindow(QMainWindow):
         m.addAction(f"Einstellungen einfügen ({n}) …", self.paste_settings).setEnabled(self.clipboard is not None)
         m.addAction("Auf Standard zurücksetzen", self.reset_settings)
         m.addSeparator()
-        m.addAction("Im Explorer zeigen", lambda: self._reveal(items[0].path))
+        m.addAction("Im Finder zeigen" if sys.platform == "darwin" else "Im Explorer zeigen",
+                    lambda: self._reveal(items[0].path))
         m.addAction("Aus der Liste entfernen", self.remove_selected)
         m.exec(view.viewport().mapToGlobal(pos))
 
     @staticmethod
     def _reveal(path: Path):
-        if sys.platform == "win32":
-            import subprocess
+        import subprocess
 
+        if sys.platform == "win32":
             subprocess.Popen(["explorer", "/select,", str(path)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
@@ -1301,6 +1399,97 @@ class MainWindow(QMainWindow):
         for w in (self.job_label, self.job_bar, self.job_cancel):
             w.hide()
 
+    # ================================================================ tools
+    def _merge_items(self, title, minimum=2):
+        items = self._selected_items()
+        if len(items) < minimum:
+            QMessageBox.information(self, title, f"Bitte mindestens {minimum} Fotos in der Galerie markieren "
+                                                 "(Strg/Umschalt + Klick).")
+            return None
+        self._flush_save()
+        return [(i.path, i.state.settings.copy()) for i in items]
+
+    def _ask_merge_options(self, title, text, default_size):
+        from .dialogs import MergeDialog
+
+        dlg = MergeDialog(self, title, text, default_size)
+        return dlg.values() if dlg.exec() else None
+
+    def make_hdr(self):
+        items = self._merge_items("HDR")
+        if not items:
+            return
+        opts = self._ask_merge_options(
+            "HDR aus Belichtungsreihe",
+            f"{len(items)} Belichtungen werden ausgerichtet und per Exposure Fusion zu einem Bild mit "
+            "durchgezeichneten Lichtern und Schatten verschmolzen (16-Bit-TIFF neben dem ersten Foto).", 0)
+        if opts:
+            self._run_merge("HDR", items, opts)
+
+    def make_panorama(self):
+        items = self._merge_items("Panorama")
+        if not items:
+            return
+        opts = self._ask_merge_options(
+            "Panorama erstellen",
+            f"{len(items)} überlappende Fotos werden zu einem Panorama zusammengesetzt (16-Bit-TIFF). "
+            "Tipp: 30–50 % Überlappung, gleiche Belichtung und Brennweite.", 3000)
+        if opts:
+            self._run_merge("Panorama", items, opts)
+
+    def _run_merge(self, kind, items, opts):
+        from .. import merge
+
+        proc = self.processor
+
+        def run(progress, cancel):
+            notes = []
+            try:
+                if kind == "HDR":
+                    dest = merge.hdr_merge(proc, items, max_size=opts["max_size"], denoise=opts["denoise"],
+                                           progress=progress, cancel=cancel)
+                else:
+                    dest = merge.panorama(proc, items, max_size=opts["max_size"], denoise=opts["denoise"],
+                                          progress=progress, cancel=cancel, notes=notes)
+            except merge.MergeError as e:
+                raise RuntimeError(str(e))
+            self.externalPaths.emit([str(dest)])
+            msg = f"gespeichert: {dest.name}"
+            if notes:
+                msg += "\nHinweis: " + "; ".join(notes)
+            return msg
+        self.jobs.submit(kind, run)
+
+    def find_series(self):
+        items = [self.proxy.index(r, 0).data(ItemRole) for r in range(self.proxy.rowCount())]
+        if len(items) < 2:
+            return
+        from .. import series
+
+        paths = [i.path for i in items]
+        lib = self.library
+
+        def run(progress, cancel):
+            res = series.find_series(paths, progress, cancel)
+            for it in items:
+                it.series = res.get(it.path)
+                lib.itemChanged.emit(it)
+            groups = len({v.group for v in res.values()})
+            return f"{groups} Serien mit {len(res)} Fotos gefunden"
+        self.jobs.submit("Serien", run)
+
+    def reject_series(self):
+        items = [i for i in self.library.items if i.series is not None]
+        if not items:
+            QMessageBox.information(self, "Serien", "Zuerst „Serien erkennen“ ausführen.")
+            return
+        n = 0
+        for it in items:
+            if not it.series.best and it.state.rating == 0:
+                self.library.set_rating(it, -1)
+                n += 1
+        self.statusBar().showMessage(f"{n} weniger scharfe Serienfotos abgelehnt (bewertete bleiben unverändert)", 6000)
+
     # ================================================================ cards
     def _poll_cards(self):
         if self._card_scan_running or self.jobs.busy:
@@ -1385,7 +1574,14 @@ class MainWindow(QMainWindow):
             if not ok:
                 QMessageBox.warning(self, "Kontextmenü", "Das Explorer-Kontextmenü konnte nicht geändert werden.")
         v.pop("context_menu", None)
+        appearance_changed = v.get("appearance") != self.app_cfg.get("appearance")
         self.app_cfg.update(v)
+        if appearance_changed:
+            from PySide6.QtWidgets import QApplication
+
+            from . import theme
+
+            theme.apply(QApplication.instance(), self.app_cfg["appearance"])
         self._save_qs_dict("app", self.app_cfg)
         self.processor.set_use_gpu(self.app_cfg["use_gpu"])
         if self.app_cfg["detect_cards"]:

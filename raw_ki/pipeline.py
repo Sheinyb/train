@@ -19,14 +19,14 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from . import enhance
-from .color import linear_to_srgb, saturation, srgb_to_linear, wb_gains
+from . import enhance, export_formats, masks
+from .color import apply_curve, linear_to_srgb, saturation, srgb_to_linear, wb_gains
 from .denoise import AIDenoiser, ClassicDenoiser, blend
 from .geometry import Geometry, vignetting_gain
 from .lens import LensCorrection, find_correction
 from .metadata import PhotoInfo, read_info
 from .models import DENOISE_MODEL, ENHANCE_MODEL, model_path
-from .raw_io import build_exif, load_image, save_jpeg, save_tiff16
+from .raw_io import build_exif, load_image
 from .settings import ExportOptions, Settings
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,8 @@ class Processor:
         self._denoiser = None
         self._enhancer = None
         self._enhancer_loaded = False
+        self._segmenter = None
+        self._segmenter_loaded = False
         self._info_cache: dict[tuple, PhotoInfo] = {}
 
     def set_use_gpu(self, use_gpu: bool):
@@ -74,6 +76,36 @@ class Processor:
                     self._enhancer = None
                 self._enhancer_loaded = True
             return self._enhancer
+
+    @property
+    def segmenter(self):
+        with self._lock:
+            if not self._segmenter_loaded:
+                p = model_path(masks.SUBJECT_MODEL)
+                try:
+                    self._segmenter = masks.SubjectSegmenter(p, self._use_gpu) if p else None
+                except Exception as e:
+                    log.error("KI-Motiverkennung nicht verfügbar: %s", e)
+                    self._segmenter = None
+                self._segmenter_loaded = True
+            return self._segmenter
+
+    def compute_masks(self, img: np.ndarray, max_size: int = 1600):
+        """(sky, subject) masks with the size of ``img`` (subject may be None)."""
+        small = resize_max(img, max_size)
+        subject = None
+        seg = self.segmenter
+        if seg is not None:
+            try:
+                subject = seg(small)
+            except Exception as e:
+                log.warning("Motiverkennung fehlgeschlagen: %s", e)
+        sky = masks.sky_mask(small, subject)
+        if small.shape[:2] != img.shape[:2]:
+            size = (img.shape[1], img.shape[0])
+            sky = cv2.resize(sky, size, interpolation=cv2.INTER_LINEAR)
+            subject = cv2.resize(subject, size, interpolation=cv2.INTER_LINEAR) if subject is not None else None
+        return sky, subject
 
     def model_status(self) -> str:
         d = "KI (SCUNet)" if model_path(DENOISE_MODEL) else "klassisch – KI-Modell fehlt"
@@ -110,31 +142,33 @@ class Processor:
             return None
 
     # ------------------------------------------------------------------
-    def develop(self, img: np.ndarray, s: Settings, lens: LensCorrection | None,
-                denoised: np.ndarray | None = None) -> tuple[np.ndarray, Geometry]:
-        """Everything except the AI look: returns (image, geometry)."""
-        if s.denoise and denoised is not None:
-            img = blend(img, denoised, s.denoise_strength)
-        lens = lens if s.lens_enabled else None
-        img = tone_stage(img, s, lens, (img.shape[1], img.shape[0]))
-        img = rotate90(img, s.rotate90)
-        geo = make_geometry(img.shape[1], img.shape[0], s, lens)
-        return geo.apply(img), geo
-
     def process_image(self, img: np.ndarray, s: Settings, lens: LensCorrection | None = None,
                       status: StatusFn | None = None, cancel: threading.Event | None = None,
                       max_size: int = 0) -> np.ndarray:
         status = status or (lambda m, f: None)
         img = resize_for_output(img, s, max_size)
-        den = None
         if s.denoise and s.denoise_strength > 0:
             status("KI-Entrauschen …", 0.0)
             den = self.denoise(img, progress=lambda f: status("KI-Entrauschen …", f), cancel=cancel)
+            img = blend(img, den, s.denoise_strength)
+            del den
         status("Objektiv, Farbe und Kontrast …", 0.0)
-        out, _ = self.develop(img, s, lens, den)
-        del img, den
+        lens = lens if s.lens_enabled else None
+        img = tone_stage(img, s, lens, (img.shape[1], img.shape[0]))
+        sky = subject = None
+        if masks.uses_masks(s):
+            status("KI-Masken (Himmel/Motiv) …", 0.3)
+            sky, subject = self.compute_masks(img)
+        img = rotate90(img, s.rotate90)
+        geo = make_geometry(img.shape[1], img.shape[0], s, lens)
+        out = geo.apply(img)
+        del img
+        if sky is not None:
+            sky = geo.apply(rotate90(sky, s.rotate90))
+        if subject is not None:
+            subject = geo.apply(rotate90(subject, s.rotate90))
         lut = self.predict_lut(out) if s.enhance else None
-        out = look_stage(out, s, lut)
+        out = look_stage(out, s, lut, None, sky, subject)
         status("Fertig", 1.0)
         return out
 
@@ -153,18 +187,23 @@ class Processor:
             from .denoise import Cancelled
 
             raise Cancelled()
-        status("Speichern …", 1.0)
-        out_dir = Path(opts.out_dir) if opts.out_dir.strip() else src.parent / (opts.subfolder or "KI_JPG")
+        if opts.watermark_text.strip():
+            out = export_formats.watermark(out, opts.watermark_text, opts.watermark_pos, opts.watermark_size,
+                                           opts.watermark_opacity)
+        out_dir = Path(opts.out_dir) if opts.out_dir.strip() else src.parent / (opts.subfolder or "KI_Export")
         stem = output_name(opts.name_template, src, info, index, rating)
         exif = build_exif(info)
         written = []
-        if opts.format in ("JPG", "JPG+TIFF"):
-            written.append(save_jpeg(out, unique_path(out_dir / f"{stem}.jpg"), opts.jpeg_quality, exif))
-        if opts.format in ("TIFF", "JPG+TIFF"):
-            written.append(save_tiff16(out, unique_path(out_dir / f"{stem}.tif")))
+        for key in opts.formats:
+            fmt = export_formats.FORMATS[key]
+            status(f"Speichern als {fmt.label} …", 1.0)
+            name = f"{stem}.{fmt.ext}"
+            if sum(export_formats.FORMATS[k].ext == fmt.ext for k in opts.formats) > 1:
+                name = f"{stem}_{key.lower()}.{fmt.ext}"  # e.g. PNG 8 + PNG 16
+            written.append(export_formats.write(key, out, unique_path(out_dir / name), opts.quality, exif))
         if opts.web_copy:
             web = resize_max(out, opts.web_size)
-            written.append(save_jpeg(web, unique_path(out_dir / "Web" / f"{stem}.jpg"), 85, exif))
+            written.append(export_formats.write("JPG", web, unique_path(out_dir / "Web" / f"{stem}.jpg"), 85, exif))
         return written
 
 
@@ -199,13 +238,18 @@ def make_geometry(w: int, h: int, s: Settings, lens: LensCorrection | None) -> G
                     ca=s.lens_ca, angle=s.angle, crop=s.crop, autoscale=s.lens_autoscale)
 
 
-def look_stage(img: np.ndarray, s: Settings, lut, ref_size: int | None = None) -> np.ndarray:
+def look_stage(img: np.ndarray, s: Settings, lut, ref_size: int | None = None,
+               sky: np.ndarray | None = None, subject: np.ndarray | None = None) -> np.ndarray:
     out = img
     if s.enhance and lut is not None and s.enhance_strength > 0:
         out = blend(out, enhance.apply_lut(out, lut), s.enhance_strength)
     out = enhance.local_contrast(out, s.local_contrast, ref_size)
     out = enhance.vibrance(out, s.vibrance)
     out = saturation(out, s.saturation)
+    if sky is not None or subject is not None:
+        out = masks.apply_masked(out, s, sky, subject, ref_size)
+    if s.curve:
+        out = apply_curve(out, s.curve)
     return out
 
 

@@ -6,3 +6,5 @@ pillow>=10.0
 onnxruntime>=1.17
 PySide6-Essentials>=6.6
 tifffile>=2023.1
+pillow-heif>=0.18
+pillow-jxl-plugin>=1.3

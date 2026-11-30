@@ -5,7 +5,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 from ..settings import GROUPS, ExportOptions
 
@@ -36,24 +37,51 @@ def _path_row(edit: QLineEdit, title: str, parent) -> QWidget:
 class ExportDialog(QDialog):
     def __init__(self, parent, opts: ExportOptions, n_selected: int, n_all: int):
         super().__init__(parent)
+        from ..export_formats import FORMATS, POSITIONS
+
         self.setWindowTitle("Exportieren")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(900)
         lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        lay.addLayout(top)
+
+        # -- left: formats with info
+        left = QVBoxLayout()
+        left.addWidget(QLabel("<b>Formate</b> (mehrere möglich)"))
+        self.fmt_checks = {}
+        for key, f in FORMATS.items():
+            cb = QCheckBox(f"{f.label}  ·  {f.bits}" + ("" if f.lossy else "  ·  verlustfrei"))
+            cb.setChecked(key in opts.formats)
+            ok = f.available()
+            cb.setEnabled(ok)
+            cb.setToolTip(f.info if ok else "Auf diesem System nicht verfügbar")
+            cb.installEventFilter(self)
+            cb.toggled.connect(lambda _=False, k=key: self._show_info(k))
+            self.fmt_checks[key] = cb
+            left.addWidget(cb)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setObjectName("dim")
+        self.info.setMinimumHeight(96)
+        self.info.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        left.addSpacing(6)
+        left.addWidget(self.info)
+        left.addStretch(1)
+        top.addLayout(left, 5)
+
+        # -- right: options
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignRight)
-
         self.scope = QComboBox()
         self.scope.addItem(f"Ausgewählte Fotos ({n_selected})", "selected")
         self.scope.addItem(f"Alle angezeigten Fotos ({n_all})", "all")
         self.scope.setCurrentIndex(0 if n_selected > 1 else 1 if n_selected == 0 else 0)
         form.addRow("Exportieren", self.scope)
-
         self.out_dir = QLineEdit(opts.out_dir)
         self.out_dir.setPlaceholderText("leer = Unterordner neben den RAWs")
         form.addRow("Zielordner", _path_row(self.out_dir, "Zielordner", self))
         self.subfolder = QLineEdit(opts.subfolder)
         form.addRow("Unterordner", self.subfolder)
-
         self.template = QComboBox()
         self.template.setEditable(True)
         self.template.addItems(NAME_PRESETS)
@@ -61,16 +89,24 @@ class ExportDialog(QDialog):
         self.template.setToolTip("Platzhalter: {name} {date} {time} {camera} {lens} {iso} {n} {rating}")
         form.addRow("Dateiname", self.template)
 
-        self.format = QComboBox()
-        self.format.addItems(["JPG", "TIFF", "JPG+TIFF"])
-        self.format.setCurrentText(opts.format)
-        self.format.setToolTip("TIFF: 16 Bit, verlustfrei – zum Weiterbearbeiten")
-        form.addRow("Format", self.format)
-
-        self.quality = QSpinBox()
+        qrow = QWidget()
+        ql = QVBoxLayout(qrow)
+        ql.setContentsMargins(0, 0, 0, 0)
+        qh = QHBoxLayout()
+        self.quality = QSlider(Qt.Horizontal)
         self.quality.setRange(30, 100)
-        self.quality.setValue(opts.jpeg_quality)
-        form.addRow("JPG-Qualität", self.quality)
+        self.quality.setValue(opts.quality)
+        self.quality_val = QLabel()
+        self.quality_val.setMinimumWidth(30)
+        qh.addWidget(self.quality, 1)
+        qh.addWidget(self.quality_val)
+        ql.addLayout(qh)
+        self.quality_hint = QLabel()
+        self.quality_hint.setObjectName("dim")
+        self.quality_hint.setWordWrap(True)
+        ql.addWidget(self.quality_hint)
+        self.quality.valueChanged.connect(self._quality_changed)
+        form.addRow("Qualität", qrow)
 
         self.size = QComboBox()
         for name, v in SIZE_PRESETS:
@@ -79,11 +115,10 @@ class ExportDialog(QDialog):
         self.size.setCurrentIndex(idx)
         self.size.setToolTip("Kleiner = deutlich schneller: es wird vor dem KI-Entrauschen verkleinert.")
         form.addRow("Größe (lange Seite)", self.size)
-
-        self.web = QCheckBox("Zusätzlich Web-Kopie (2048 px) im Unterordner „Web“")
+        self.web = QCheckBox("+ Web-Kopie (2048 px JPEG)")
+        self.web.setToolTip("Zusätzlich eine kleine JPEG-Kopie im Unterordner „Web“")
         self.web.setChecked(opts.web_copy)
         form.addRow("", self.web)
-
         self.min_rating = QComboBox()
         for i, t in enumerate(["alle", "ab ★", "ab ★★", "ab ★★★", "ab ★★★★", "nur ★★★★★"]):
             self.min_rating.addItem(t, i)
@@ -92,32 +127,122 @@ class ExportDialog(QDialog):
         self.skip_rejected = QCheckBox("Abgelehnte (✖) überspringen")
         self.skip_rejected.setChecked(opts.skip_rejected)
         form.addRow("", self.skip_rejected)
-        lay.addLayout(form)
+
+        self.wm_text = QLineEdit(opts.watermark_text)
+        self.wm_text.setPlaceholderText("leer = kein Wasserzeichen, z. B. © Max Muster")
+        form.addRow("Wasserzeichen", self.wm_text)
+        wrow = QWidget()
+        wl = QHBoxLayout(wrow)
+        wl.setContentsMargins(0, 0, 0, 0)
+        self.wm_pos = QComboBox()
+        self.wm_pos.addItems(POSITIONS)
+        self.wm_pos.setMinimumWidth(130)
+        self.wm_pos.setCurrentText(opts.watermark_pos)
+        self.wm_size = QSpinBox()
+        self.wm_size.setRange(1, 15)
+        self.wm_size.setSuffix(" %")
+        self.wm_size.setValue(round(opts.watermark_size))
+        self.wm_size.setToolTip("Schriftgröße in % der kurzen Bildseite")
+        self.wm_opacity = QSpinBox()
+        self.wm_opacity.setRange(5, 100)
+        self.wm_opacity.setSuffix(" %")
+        self.wm_opacity.setToolTip("Deckkraft")
+        self.wm_opacity.setValue(round(opts.watermark_opacity * 100))
+        for w in (self.wm_pos, self.wm_size, self.wm_opacity):
+            wl.addWidget(w)
+        form.addRow("", wrow)
+        top.addLayout(form, 6)
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Exportieren")
         bb.button(QDialogButtonBox.Ok).setObjectName("accent")
         bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
-        bb.accepted.connect(self.accept)
+        bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self._base = opts
+        self._quality_changed(self.quality.value())
+        self._show_info(opts.formats[0] if opts.formats else "JPG")
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+
+        if ev.type() == QEvent.Enter:
+            for k, cb in self.fmt_checks.items():
+                if cb is obj:
+                    self._show_info(k)
+        return False
+
+    def _show_info(self, key):
+        from ..export_formats import FORMATS
+
+        f = FORMATS[key]
+        extra = "" if f.lossy else "<br><i>Der Qualitätsregler hat hier keine Wirkung (verlustfrei).</i>"
+        self.info.setText(f"<b>{f.label}</b> ({f.bits})<br>{f.info}{extra}")
+
+    def _quality_changed(self, v):
+        from ..export_formats import quality_hint
+
+        self.quality_val.setText(str(v))
+        self.quality_hint.setText(quality_hint(v))
+
+    def _accept(self):
+        if not any(cb.isChecked() for cb in self.fmt_checks.values()):
+            self.info.setText("<b>Bitte mindestens ein Format auswählen.</b>")
+            return
+        self.accept()
 
     def options(self) -> ExportOptions:
         o = ExportOptions.from_dict(self._base.to_dict())
         o.out_dir = self.out_dir.text().strip()
-        o.subfolder = self.subfolder.text().strip() or "KI_JPG"
+        o.subfolder = self.subfolder.text().strip() or "KI_Export"
         o.name_template = self.template.currentText().strip() or "{name}_ki"
-        o.format = self.format.currentText()
-        o.jpeg_quality = self.quality.value()
+        o.formats = [k for k, cb in self.fmt_checks.items() if cb.isChecked()] or ["JPG"]
+        o.quality = self.quality.value()
         o.max_size = int(self.size.currentData())
         o.web_copy = self.web.isChecked()
         o.min_rating = int(self.min_rating.currentData())
         o.skip_rejected = self.skip_rejected.isChecked()
+        o.watermark_text = self.wm_text.text()
+        o.watermark_pos = self.wm_pos.currentText()
+        o.watermark_size = float(self.wm_size.value())
+        o.watermark_opacity = self.wm_opacity.value() / 100
         return o
 
     def scope_value(self) -> str:
         return self.scope.currentData()
+
+
+class MergeDialog(QDialog):
+    def __init__(self, parent, title: str, text: str, default_size: int):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        t = QLabel(text)
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        form = QFormLayout()
+        self.size = QComboBox()
+        for name, v in SIZE_PRESETS:
+            self.size.addItem(name, v)
+        idx = next((i for i, (_, v) in enumerate(SIZE_PRESETS) if v == default_size), 0)
+        self.size.setCurrentIndex(idx)
+        self.size.setToolTip("Größe der Einzelbilder – kleiner ist viel schneller und braucht weniger Speicher")
+        form.addRow("Einzelbilder", self.size)
+        self.denoise = QCheckBox("Vorher KI-entrauschen (langsam)")
+        form.addRow("", self.denoise)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Starten")
+        bb.button(QDialogButtonBox.Ok).setObjectName("accent")
+        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def values(self):
+        return {"max_size": int(self.size.currentData()), "denoise": self.denoise.isChecked()}
 
 
 class PasteDialog(QDialog):
@@ -184,9 +309,19 @@ class AppSettingsDialog(QDialog):
         self.setMinimumWidth(480)
         lay = QVBoxLayout(self)
         form = QFormLayout()
-        self.gpu = QCheckBox("Grafikkarte für die KI verwenden (DirectML)")
+        import sys
+
+        api = "Metal/CoreML" if sys.platform == "darwin" else "DirectML" if sys.platform == "win32" else "CUDA"
+        self.gpu = QCheckBox(f"Grafikkarte / Neural Engine für die KI verwenden ({api})")
         self.gpu.setChecked(values.get("use_gpu", True))
         form.addRow(self.gpu)
+        self.appearance = QComboBox()
+        for label, key in (("Automatisch" + (" (wie macOS)" if sys.platform == "darwin" else " (Dunkel)"), "auto"),
+                           ("Dunkel", "dark"), ("Hell", "light"), ("Wie das System (Hell/Dunkel)", "system")):
+            self.appearance.addItem(label, key)
+        i = self.appearance.findData(values.get("appearance", "auto"))
+        self.appearance.setCurrentIndex(max(0, i))
+        form.addRow("Darstellung", self.appearance)
         self.default_preset = QComboBox()
         self.default_preset.addItems(presets)
         self.default_preset.setCurrentText(values.get("default_preset", presets[0]))
@@ -217,7 +352,8 @@ class AppSettingsDialog(QDialog):
     def values(self) -> dict:
         return {"use_gpu": self.gpu.isChecked(), "default_preset": self.default_preset.currentText(),
                 "restore_session": self.restore.isChecked(), "watch_folders": self.watch.isChecked(),
-                "detect_cards": self.cards.isChecked(), "context_menu": self.context.isChecked()}
+                "detect_cards": self.cards.isChecked(), "context_menu": self.context.isChecked(),
+                "appearance": self.appearance.currentData()}
 
 
 SHORTCUTS = [
@@ -234,9 +370,13 @@ SHORTCUTS = [
 class HelpDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
+        import sys
+
         self.setWindowTitle("Tastenkürzel")
         lay = QFormLayout(self)
         for k, v in SHORTCUTS:
+            if sys.platform == "darwin":
+                k = k.replace("Strg+", "⌘").replace("Umschalt+", "⇧").replace("Entf", "⌫")
             kl = QLabel(f"<b>{k}</b>")
             lay.addRow(kl, QLabel(v))
         bb = QDialogButtonBox(QDialogButtonBox.Close)

@@ -6,7 +6,7 @@ from raw_ki.denoise import ClassicDenoiser, estimate_noise
 from raw_ki.models import DENOISE_MODEL, ENHANCE_MODEL, model_path
 from raw_ki.pipeline import Processor, resize_max
 from raw_ki.settings import Settings
-from raw_ki.raw_io import load_image, save_jpeg
+from raw_ki.raw_io import load_image, save_jpeg  # noqa
 
 
 def scene(h=200, w=300, sigma=0.05, seed=0):

@@ -71,6 +71,16 @@ def test_gui_workflow(window, tmp_path):
     w._rotate(1)
     w._crop_changed((0.1, 0.1, 0.5, 0.5))
     assert w.current.state.settings.crop == (0.1, 0.1, 0.5, 0.5)
+    # curve, masks, auto straighten
+    w.curve.set_points([(0, 0), (0.5, 0.65), (1, 1)])
+    w.curve.changed.emit(w.curve.points)
+    w.curve.committed.emit()
+    assert w.current.state.settings.curve == ((0.0, 0.0), (0.5, 0.65), (1.0, 1.0))
+    w.s_sky_exp.setValue(-0.5, emit=True)
+    w.mask_view.setCurrentIndex(1)
+    assert pump(app, 30, lambda: w.engine.small_masks is not None)
+    w.mask_view.setCurrentIndex(0)
+    w.auto_straighten()
     w.btn_detail.setChecked(True)
     pump(app, 30, lambda: (w._last_result or {}).get("mode") == "detail")
     w.btn_detail.setChecked(False)
@@ -86,10 +96,25 @@ def test_gui_workflow(window, tmp_path):
     for it in w.library.items:
         it.state.settings.denoise = False
     w._flush_save()
-    w._start_export(list(w.library.items), ExportOptions(out_dir=str(tmp_path / "out"), max_size=100))
+    w._start_export(list(w.library.items), ExportOptions(out_dir=str(tmp_path / "out"), max_size=100,
+                                                         formats=["JPG", "WEBP"], watermark_text="© Test"))
     assert pump(app, 60, lambda: not w.jobs.busy)
     pump(app, 1)
     out = sorted(p.name for p in (tmp_path / "out").glob("*.jpg"))
     assert out == ["bild0_ki.jpg", "bild1_ki.jpg", "bild2_ki.jpg"]
+    assert len(list((tmp_path / "out").glob("*.webp"))) == 3
+
+    # series detection, export dialog, light theme
+    w.find_series()
+    assert pump(app, 30, lambda: not w.jobs.busy)
+    from raw_ki.gui import theme
+    from raw_ki.gui.dialogs import ExportDialog
+
+    dlg = ExportDialog(w, ExportOptions(), 1, 3)
+    dlg._show_info("HEIC")
+    assert "Apple" in dlg.info.text()
+    theme.apply(app, "light")
+    pump(app, 0.2)
+    theme.apply(app, "dark")
     assert (folder / "bild0.png.rawki.json").exists()
     w.app_cfg["restore_session"] = False

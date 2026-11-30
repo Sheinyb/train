@@ -19,6 +19,9 @@ from arch.scunet import SCUNet  # noqa: E402
 
 SCUNET_URL = "https://github.com/cszn/KAIR/releases/download/v1.0/scunet_color_real_psnr.pth"
 LUT_BASE = "https://raw.githubusercontent.com/HuiZeng/Image-Adaptive-3DLUT/master/pretrained_models/sRGB/"
+# IS-Net (DIS, Apache 2.0) as ONNX, published by the rembg project (MIT)
+SUBJECT_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
+SUBJECT_SHA256 = "60920e99c45464f2"
 
 DENOISE_TILE = 256  # must be a multiple of 64
 
@@ -61,6 +64,17 @@ def export_lut(cache: Path, out: Path):
     print(f"-> {out}")
 
 
+def fetch_subject_model(cache: Path, out: Path):
+    import shutil
+
+    src = download(SUBJECT_URL, cache / "isnet-general-use.onnx")
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    if not digest.startswith(SUBJECT_SHA256):
+        raise SystemExit(f"Prüfsumme des Motiv-Modells stimmt nicht: {digest}")
+    shutil.copyfile(src, out)
+    print(f"-> {out}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "models")
@@ -70,6 +84,7 @@ def main():
     with torch.no_grad():
         export_scunet(args.cache, args.out / "denoise_scunet.onnx")
         export_lut(args.cache, args.out / "enhance_lut.onnx")
+    fetch_subject_model(args.cache, args.out / "subject_isnet.onnx")
 
 
 if __name__ == "__main__":

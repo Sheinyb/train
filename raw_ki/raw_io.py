@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 Image.MAX_IMAGE_PIXELS = 400_000_000  # large panoramas are fine
 
 RAW_EXTENSIONS = {".arw", ".srf", ".sr2", ".dng", ".cr2", ".cr3", ".nef", ".raf", ".orf", ".rw2", ".pef"}
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif", ".avif", ".jxl", ".webp"}
 SUPPORTED_EXTENSIONS = RAW_EXTENSIONS | IMAGE_EXTENSIONS
 
 
@@ -47,7 +47,7 @@ def _open_raw(path: Path):
         raise ImageLoadError(f"{path.name} ist keine lesbare RAW-Datei ({type(e).__name__}).")
 
 
-def load_image(path: str | Path, half_size: bool = False) -> np.ndarray:
+def load_image(path: str | Path, half_size: bool = False, auto_bright: bool = True) -> np.ndarray:
     """sRGB-encoded float32 image (H x W x 3, 0..1), upright.
 
     RAWs are developed in linear light with the camera white balance and
@@ -66,6 +66,7 @@ def load_image(path: str | Path, half_size: bool = False) -> np.ndarray:
                 highlight_mode=rawpy.HighlightMode.Blend,
                 gamma=(1, 1),
                 auto_bright_thr=0.002,
+                no_auto_bright=not auto_bright,
             )
         except (rawpy.LibRawError, MemoryError) as e:
             raise ImageLoadError(f"{path.name} konnte nicht entwickelt werden: {e}")
@@ -75,6 +76,15 @@ def load_image(path: str | Path, half_size: bool = False) -> np.ndarray:
         lin *= np.float32(1 / 65535.0)
         return linear_to_srgb(lin)
 
+    if path.suffix.lower() in (".tif", ".tiff"):
+        arr = _load_tiff(path)
+        if arr is not None:
+            if half_size and max(arr.shape[:2]) > 3000:
+                import cv2
+
+                arr = cv2.resize(arr, (arr.shape[1] // 2, arr.shape[0] // 2), interpolation=cv2.INTER_AREA)
+            return arr
+    _register_plugins()
     try:
         with Image.open(path) as im:
             im = ImageOps.exif_transpose(im)
@@ -95,6 +105,37 @@ def load_image(path: str | Path, half_size: bool = False) -> np.ndarray:
 
         arr = cv2.resize(arr, (arr.shape[1] // 2, arr.shape[0] // 2), interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(arr)
+
+
+def _register_plugins():
+    try:
+        from .export_formats import _register_plugins as reg
+
+        reg()
+    except Exception:
+        pass
+
+
+def _load_tiff(path: Path) -> np.ndarray | None:
+    """16-bit and float TIFFs (e.g. HDR/panorama results) via tifffile."""
+    try:
+        import tifffile
+
+        arr = tifffile.imread(str(path))
+    except Exception:
+        return None
+    if arr.ndim == 2:
+        arr = np.repeat(arr[..., None], 3, axis=2)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        return None
+    arr = arr[..., :3]
+    if arr.dtype == np.uint8:
+        return arr.astype(np.float32) / 255.0
+    if arr.dtype == np.uint16:
+        return arr.astype(np.float32) / 65535.0
+    if arr.dtype.kind == "f":  # linear float -> sRGB
+        return linear_to_srgb(np.nan_to_num(arr.astype(np.float32)))
+    return None
 
 
 def load_thumbnail(path: str | Path, size: int = 320, orientation: int = 1) -> np.ndarray | None:
@@ -122,9 +163,14 @@ def load_thumbnail(path: str | Path, size: int = 320, orientation: int = 1) -> n
                 arr = load_image(path, half_size=True)
                 im = Image.fromarray((np.clip(arr, 0, 1) * 255).astype(np.uint8))
         else:
-            with Image.open(path) as src:
-                src.draft("RGB", (size * 2, size * 2))
-                im = ImageOps.exif_transpose(src).convert("RGB")
+            _register_plugins()
+            try:
+                with Image.open(path) as src:
+                    src.draft("RGB", (size * 2, size * 2))
+                    im = ImageOps.exif_transpose(src).convert("RGB")
+            except Exception:
+                arr = load_image(path, half_size=True)
+                im = Image.fromarray((np.clip(arr, 0, 1) * 255).astype(np.uint8))
         im.thumbnail((size, size), Image.Resampling.LANCZOS)
         return np.asarray(im)
     except Exception as e:

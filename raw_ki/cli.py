@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from .appdirs import data_dir, setup_logging
+from .export_formats import FORMATS, LEGACY
 from .pipeline import Processor
 from .raw_io import ImageLoadError, is_supported
 from .settings import BUILTIN_PRESETS, ExportOptions, PresetStore, SidecarStore, preset_settings
@@ -76,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     presets = PresetStore()
     o = ExportOptions()
     ap = argparse.ArgumentParser(prog="RawKI-cli", description="RAW-Fotos mit lokaler KI entrauschen und verbessern.")
-    ap.add_argument("inputs", nargs="+", help="RAW-Dateien (.ARW) oder Ordner")
+    ap.add_argument("inputs", nargs="*", help="RAW-Dateien (.ARW) oder Ordner")
     ap.add_argument("-o", "--output", default="", help="Ausgabeordner (Standard: Unterordner 'KI_JPG')")
     ap.add_argument("-r", "--recursive", action="store_true", help="Unterordner einbeziehen")
     ap.add_argument("-p", "--preset", default="Ausgewogen (Standard)",
@@ -84,15 +85,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ignore-sidecar", action="store_true", help="Einstellungen aus der App ignorieren")
     ap.add_argument("--no-denoise", action="store_true", help="nicht entrauschen")
     ap.add_argument("--no-lens", action="store_true", help="keine Objektivkorrektur")
-    ap.add_argument("-f", "--format", choices=["JPG", "TIFF", "JPG+TIFF"], default=o.format)
-    ap.add_argument("-q", "--quality", type=int, default=o.jpeg_quality)
+    ap.add_argument("-f", "--format", default="JPG",
+                    help="Format(e), mit Komma getrennt: " + ", ".join(FORMATS) + " (z. B. JPG,TIFF16)")
+    ap.add_argument("-q", "--quality", type=int, default=o.quality, help="Qualität 30–100 (verlustbehaftete Formate)")
+    ap.add_argument("--watermark", default="", help="Text-Wasserzeichen, z. B. \"© Max Muster\"")
+    ap.add_argument("--list-formats", action="store_true", help="Formate mit Qualitätshinweisen anzeigen")
     ap.add_argument("--max-size", type=int, default=0, help="längste Seite in Pixel (0 = Original)")
     ap.add_argument("--name", default=o.name_template,
                     help="Dateiname, Platzhalter {name} {date} {time} {camera} {lens} {iso} {n}")
     ap.add_argument("--min-rating", type=int, default=0, help="nur Fotos mit mindestens N Sternen")
     ap.add_argument("--cpu", action="store_true", help="Grafikkarte nicht verwenden")
     ap.add_argument("--pause", action="store_true", help="Fenster am Ende offen lassen")
+    if argv is None:
+        argv = sys.argv[1:]
+    if "--list-formats" in argv:
+        for f in FORMATS.values():
+            mark = "" if f.available() else "  (nicht verfügbar)"
+            print(f"{f.key:7s} {f.label} – {f.bits}{mark}\n        {f.info}\n")
+        return 0
     a = ap.parse_args(argv)
+    if not a.inputs:
+        ap.error("Bitte Fotos oder Ordner angeben")
     try:
         return _run(a, presets)
     finally:
@@ -107,8 +120,15 @@ def _run(a, presets: PresetStore) -> int:
         print(f"Unbekanntes Preset „{a.preset}“. Verfügbar: {', '.join(presets.names())}", file=sys.stderr)
         values = BUILTIN_PRESETS["Ausgewogen (Standard)"]
     default = preset_settings(values)
-    opts = ExportOptions(out_dir=a.output, name_template=a.name, format=a.format, jpeg_quality=a.quality,
-                         max_size=a.max_size, use_gpu=not a.cpu, min_rating=a.min_rating)
+    keys = [k.strip().upper() for k in a.format.replace("+", ",").split(",") if k.strip()]
+    keys = sum((LEGACY.get(k, [k]) for k in keys), [])
+    bad = [k for k in keys if k not in FORMATS]
+    if bad:
+        print(f"Unbekanntes Format: {', '.join(bad)}. Verfügbar: {', '.join(FORMATS)}", file=sys.stderr)
+        return 2
+    opts = ExportOptions(out_dir=a.output, name_template=a.name, formats=keys, quality=a.quality,
+                         max_size=a.max_size, use_gpu=not a.cpu, min_rating=a.min_rating,
+                         watermark_text=a.watermark)
     files = collect(a.inputs, a.recursive)
     if not files:
         print("Keine Fotos gefunden.", file=sys.stderr)

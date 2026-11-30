@@ -128,13 +128,16 @@ class Geometry:
         x0, y0, w, h = window or (0, 0, self.out_w, self.out_h)
         if self.is_identity and window is None and src_origin == (0, 0):
             return img
-        out = np.empty((h, w, 3), np.float32)
+        mono = img.ndim == 2
+        out = np.empty((h, w) if mono else (h, w, img.shape[2]), np.float32)
         # With autoscale everything maps inside: replicate avoids dark seams
         # from the interpolation kernel at the very edge.
         border = cv2.BORDER_REPLICATE if self.autoscale else cv2.BORDER_CONSTANT
         for sy in range(0, h, STRIP):
             sh = min(STRIP, h - sy)
             m = self.maps(x0, y0 + sy, w, sh)
+            if mono:
+                m = [m[len(m) // 2]]  # masks: use the green-channel geometry
             if len(m) == 1:
                 mx, my = m[0]
                 out[sy:sy + sh] = cv2.remap(img, mx - src_origin[0], my - src_origin[1], cv2.INTER_CUBIC,

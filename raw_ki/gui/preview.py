@@ -16,9 +16,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from .. import masks as masklib
+from ..autostraighten import detect_angle
 from ..color import srgb_to_linear
 from ..denoise import Cancelled, blend
 from ..lens import LensCorrection
@@ -63,7 +66,9 @@ class PreviewEngine(QObject):
         self.mode = "whole"                     # whole | detail
         self.detail_center = (0.5, 0.5)
         self.crop_edit = False
-        self._pending = False
+        self.mask_overlay = ""                  # "" | "sky" | "subject"
+        self.small_masks = None                 # (sky, subject) for self.small
+        self._masks_running = False
 
     # -- photo selection ---------------------------------------------------
     def open(self, path: Path | None, settings: Settings):
@@ -72,6 +77,8 @@ class PreviewEngine(QObject):
         self.gen += 1
         self.path = path
         self.small = self.small_den = self.full = None
+        self.small_masks = None
+        self._masks_running = False
         self._full_rot = (None, None)
         self._region = None
         self._full_loading = False
@@ -103,6 +110,7 @@ class PreviewEngine(QObject):
             self.loaded.emit(path)
             self.request()
             self._start_small_denoise(gen, cancel)
+            self._ensure_masks()
             if self.mode == "detail":
                 self._ensure_full(gen, cancel)
         self._io.submit(job)
@@ -112,7 +120,53 @@ class PreviewEngine(QObject):
         self.settings = s.copy()
         if s.denoise and not old.denoise and self.small is not None and self.small_den is None:
             self._start_small_denoise(self.gen, self._cancel)
+        self._ensure_masks()
         self.request()
+
+    def set_mask_overlay(self, kind: str):
+        self.mask_overlay = kind
+        self._ensure_masks()
+        self.request()
+
+    def _masks_needed(self) -> bool:
+        return bool(self.mask_overlay) or masklib.uses_masks(self.settings)
+
+    def _ensure_masks(self):
+        if self.small is None or self.small_masks is not None or self._masks_running or not self._masks_needed():
+            return
+        self._masks_running = True
+        gen, small = self.gen, self.small
+
+        def job():
+            try:
+                self.status.emit("KI-Masken werden berechnet (Himmel / Motiv) …")
+                t0 = time.time()
+                m = self.proc.compute_masks(small)
+                if gen == self.gen:
+                    self.small_masks = m
+                    found = []
+                    if m[0] is not None and m[0].mean() > 0.01:
+                        found.append(f"Himmel {m[0].mean() * 100:.0f} %")
+                    if m[1] is not None and m[1].mean() > 0.01:
+                        found.append(f"Motiv {m[1].mean() * 100:.0f} %")
+                    self.status.emit(f"Masken fertig in {time.time() - t0:.1f} s: " + (", ".join(found) or
+                                     "weder Himmel noch klares Motiv erkannt"))
+                    self.request()
+            except Exception as e:
+                log.exception("Masken")
+                self.status.emit(f"Masken fehlgeschlagen: {e}")
+            finally:
+                self._masks_running = False
+        self._ai.submit(job)
+
+    def auto_angle(self, s: Settings) -> float | None:
+        """Straightening angle for the current photo (lens corrected)."""
+        if self.small is None:
+            return None
+        lens = self.lens if s.lens_enabled else None
+        img = rotate90(self.small, s.rotate90)
+        geo = make_geometry(img.shape[1], img.shape[0], replace(s, angle=0.0, crop=None), lens)
+        return detect_angle(geo.apply(img))
 
     def set_mode(self, mode: str):
         self.mode = mode
@@ -235,10 +289,37 @@ class PreviewEngine(QObject):
         geo = make_geometry(img.shape[1], img.shape[0], sg, lens)
         return geo.apply(img), geo, rotate90(small, s.rotate90)
 
+    def _warp_masks(self, s: Settings, geo, window=None, src_origin=(0, 0), region=None):
+        """Small-image masks -> geometry of the rendered image."""
+        if self.small_masks is None or not self._masks_needed():
+            return None, None
+        out = []
+        for m in self.small_masks:
+            if m is None:
+                out.append(None)
+                continue
+            m = rotate90(m, s.rotate90)
+            if region is not None:  # (scale, bx, by, bw, bh): full-res region of the small mask
+                sc, bx, by, bw, bh = region
+                mat = np.float32([[1 / sc, 0, bx / sc], [0, 1 / sc, by / sc]])
+                m = cv2.warpAffine(m, mat, (bw, bh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                                   borderMode=cv2.BORDER_REPLICATE)
+            out.append(np.clip(geo.apply(np.ascontiguousarray(m), window, src_origin), 0, 1))
+        return out[0], out[1]
+
+    def _overlay(self, img, sky, subject):
+        m = sky if self.mask_overlay == "sky" else subject if self.mask_overlay == "subject" else None
+        if m is None:
+            return img
+        color = np.array([0.2, 0.95, 0.3] if self.mask_overlay == "subject" else [1.0, 0.15, 0.35], np.float32)
+        a = m[..., None] * 0.55
+        return img * (1 - a) + color * a
+
     def _render_whole(self, s: Settings):
         pre, geo, raw_rot = self._whole_pre(s, self.crop_edit)
         lut = self._lut_for(s, pre)
-        after = look_stage(pre, s, lut)
+        sky, subject = self._warp_masks(s, geo)
+        after = self._overlay(look_stage(pre, s, lut, None, sky, subject), sky, subject)
         before = geo.apply(raw_rot)
         self._last_pre = pre
         hist, clip = histogram(after)
@@ -286,7 +367,10 @@ class PreviewEngine(QObject):
         # LUT from the whole photo (as in the export)
         pre_small, _, _ = self._whole_pre(s, False)
         lut = self._lut_for(s, pre_small)
-        after = look_stage(pre, s, lut, ref_size=max(geo.out_w, geo.out_h))
+        scale = W / max(1, rotate90(self.small, k).shape[1])
+        sky, subject = self._warp_masks(s, geo, window, (bx, by), (scale, bx, by, bw, bh))
+        after = look_stage(pre, s, lut, max(geo.out_w, geo.out_h), sky, subject)
+        after = self._overlay(after, sky, subject)
         self._last_pre = pre
         hist, clip = histogram(after)
         return {"mode": "detail", "after": to_qimage(after), "before": to_qimage(before), "hist": hist,

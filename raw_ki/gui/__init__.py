@@ -79,13 +79,36 @@ def main() -> int:
     from . import theme
     from .mainwindow import MainWindow
 
-    app = QApplication(sys.argv)
+    class App(QApplication):
+        """Receives files opened via the macOS Finder (no command line there)."""
+        window = None
+        pending: list = []
+
+        def event(self, e):
+            from PySide6.QtCore import QEvent
+
+            if e.type() == QEvent.FileOpen:
+                path = e.file()
+                if self.window is not None:
+                    self.window.externalPaths.emit([path])
+                else:
+                    self.pending.append(path)
+                return True
+            return super().event(e)
+
+    app = App(sys.argv)
     app.setApplicationName("RAW KI")
+    app.setApplicationDisplayName("RAW KI")
     app.setOrganizationName("RawKI")
     paths = [str(Path(a).resolve()) for a in sys.argv[1:] if not a.startswith("-") and os.path.exists(a)]
     if _send_to_running(paths):
         return 0
-    theme.apply(app)
+    from .mainwindow import app_settings
+
+    def appearance():
+        return str(app_settings().value("app/appearance", "auto"))
+    theme.apply(app, appearance())
+    theme.follow_system(app, appearance)
     icon = resource_dir() / "assets" / "icon.png"
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
@@ -101,8 +124,10 @@ def main() -> int:
     sys.excepthook = excepthook
 
     w = MainWindow()
+    app.window = w
     w._server = _start_server(w)
     w.show()
+    paths += app.pending
     if paths:
         w.externalPaths.emit(paths)
     log.info("RAW KI gestartet")
