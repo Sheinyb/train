@@ -1,7 +1,7 @@
 # Übergabe: RAW KI – Weiterarbeit in einer lokalen Sitzung
 
 ## Projekt
-Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.1.0).
+Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.2.0).
 Desktop-App für **Windows und macOS** (eine Codebasis, Python 3.12 + PySide6), die Sony-Alpha-RAWs
 (Ziel: α6700, `.ARW`) mit lokaler KI entrauscht, automatisch verbessert und exportiert.
 Ausführliche Doku: `README.md`.
