@@ -16,7 +16,9 @@ SIDECAR_SUFFIX = ".rawki.json"
 
 # Groups of settings (used for "paste settings" and presets)
 GROUPS = {
-    "denoise": ("KI-Entrauschen", ["denoise", "denoise_strength"]),
+    "denoise": ("KI-Entrauschen", ["denoise", "denoise_strength", "denoise_color", "denoise_detail",
+                                   "denoise_masked", "raw_denoise"]),
+    "detail": ("Schärfen & Korn", ["sharpen", "grain"]),
     "look": ("KI-Look & Licht", ["enhance", "enhance_strength", "exposure", "local_contrast", "vibrance", "saturation"]),
     "wb": ("Weißabgleich", ["wb_temp", "wb_tint"]),
     "lens": ("Objektivkorrektur", ["lens_enabled", "lens_distortion", "lens_vignetting", "lens_ca", "lens_autoscale"]),
@@ -31,7 +33,13 @@ GROUPS = {
 class Settings:
     """Everything that changes how one photo looks (stored per photo)."""
     denoise: bool = False              # only on request ("KI-Entrauschen" button), it is slow
-    denoise_strength: float = 1.0      # 0..1
+    denoise_strength: float = 1.0      # 0..1, luminance noise
+    denoise_color: float = 1.0         # 0..1, colour noise
+    denoise_detail: float = 0.2        # 0..1, texture brought back where the photo has structure
+    denoise_masked: float = 0.0        # 0..1, sky/background stronger, subject gentler
+    raw_denoise: float = 0.0           # 0..1, on the sensor data before demosaicing
+    sharpen: float = 0.0               # 0..1, edge-aware sharpening
+    grain: float = 0.0                 # 0..1, film grain
     enhance: bool = True
     enhance_strength: float = 0.6      # 0..1
     exposure: float = 0.0              # EV -3..3
@@ -58,7 +66,9 @@ class Settings:
     subject_saturation: float = 0.0
 
     _RANGES = {
-        "denoise_strength": (0, 1), "enhance_strength": (0, 1), "exposure": (-3, 3),
+        "denoise_strength": (0, 1), "denoise_color": (0, 1), "denoise_detail": (0, 1),
+        "denoise_masked": (0, 1), "raw_denoise": (0, 1), "sharpen": (0, 1), "grain": (0, 1),
+        "enhance_strength": (0, 1), "exposure": (-3, 3),
         "local_contrast": (0, 1), "vibrance": (-1, 1), "saturation": (-1, 1),
         "wb_temp": (-100, 100), "wb_tint": (-100, 100), "lens_distortion": (0, 1.5),
         "lens_vignetting": (0, 1.5), "angle": (-45, 45),
@@ -161,6 +171,7 @@ class ExportOptions:
     max_size: int = 0                  # longest side, 0 = full resolution
     web_copy: bool = False             # additional small JPG in subfolder "Web"
     web_size: int = 2048
+    xmp_sidecar: bool = False          # also write <photo>.xmp for Lightroom
     min_rating: int = 0                # only export photos with >= stars
     skip_rejected: bool = True
     use_gpu: bool = True
@@ -227,7 +238,7 @@ BUILTIN_PRESETS: dict[str, dict] = {
                     "curve": [[0, 0.08], [0.3, 0.3], [0.75, 0.76], [1, 0.95]]},
     "Schwarzweiß": {"enhance_strength": 0.7, "local_contrast": 0.35, "saturation": -1.0, "vibrance": 0.0},
 }
-PRESET_KEYS = GROUPS["denoise"][1] + GROUPS["look"][1] + GROUPS["wb"][1] + GROUPS["curve"][1]
+PRESET_KEYS = GROUPS["denoise"][1] + GROUPS["detail"][1] + GROUPS["look"][1] + GROUPS["wb"][1] + GROUPS["curve"][1]
 
 
 def preset_settings(values: dict, base: Settings | None = None) -> Settings:
@@ -284,6 +295,8 @@ class PhotoState:
     rating: int = 0           # 0..5, -1 = rejected
     exported: str = ""        # path of the last export
     edited: bool = False
+    history: dict | None = None   # history.History.to_list()
+    snapshots: list = field(default_factory=list)   # [[name, settings dict]]
 
 
 class SidecarStore:
@@ -303,15 +316,25 @@ class SidecarStore:
                     st.rating = max(-1, min(5, int(d.get("rating", 0))))
                     st.exported = str(d.get("exported", ""))
                     st.edited = bool(d.get("edited", True))
+                    if isinstance(d.get("history"), dict):
+                        st.history = d["history"]
+                    if isinstance(d.get("snapshots"), list):
+                        from .history import snapshots_from
+
+                        st.snapshots = snapshots_from(d["snapshots"])
                     return st
             except Exception as e:
                 log.warning("Sidecar %s defekt, wird ignoriert: %s", p, e)
         return PhotoState(default.copy() if default else Settings())
 
     def save(self, photo: Path, state: PhotoState) -> bool:
-        payload = json.dumps({"version": 1, "settings": state.settings.to_dict(), "rating": state.rating,
-                              "exported": state.exported, "edited": state.edited},
-                             indent=1, ensure_ascii=False)
+        d = {"version": 1, "settings": state.settings.to_dict(), "rating": state.rating,
+             "exported": state.exported, "edited": state.edited}
+        if state.history:
+            d["history"] = state.history
+        if state.snapshots:
+            d["snapshots"] = state.snapshots
+        payload = json.dumps(d, indent=None if state.history else 1, ensure_ascii=False)
         for p in self._paths(Path(photo)):
             try:
                 atomic_write_text(p, payload)

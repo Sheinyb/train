@@ -47,16 +47,22 @@ def _open_raw(path: Path):
         raise ImageLoadError(f"{path.name} ist keine lesbare RAW-Datei ({type(e).__name__}).")
 
 
-def load_image(path: str | Path, half_size: bool = False, auto_bright: bool = True) -> np.ndarray:
+def load_image(path: str | Path, half_size: bool = False, auto_bright: bool = True,
+               raw_denoise: float = 0.0) -> np.ndarray:
     """sRGB-encoded float32 image (H x W x 3, 0..1), upright.
 
     RAWs are developed in linear light with the camera white balance and
     a gentle auto exposure, then encoded with the sRGB curve.
+    ``raw_denoise`` (0..1) smooths the sensor data before demosaicing.
     """
     path = Path(path)
     if is_raw(path):
         raw = _open_raw(path)
         try:
+            if raw_denoise > 0.001:
+                from . import rawdenoise
+
+                rawdenoise.apply(raw, raw_denoise)
             rgb = raw.postprocess(
                 use_camera_wb=True,
                 half_size=half_size,

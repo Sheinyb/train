@@ -181,10 +181,13 @@ class ImageView(QWidget):
 
     Modes: normal (click -> ``clicked``), crop editing (drag a rectangle,
     move it or resize it at the corners), pipette (click -> ``picked``).
+    With ``set_split`` the left part shows the "before" image, divided by a
+    line that can be dragged (Lightroom's split before/after view).
     """
     clicked = Signal(float, float)
     picked = Signal(float, float)
     cropChanged = Signal(object)
+    splitMoved = Signal(float)
 
     def __init__(self):
         super().__init__()
@@ -198,6 +201,20 @@ class ImageView(QWidget):
         self.setMinimumSize(320, 240)
         self.setMouseTracking(True)
         self.label = ""
+        self._split_img: QImage | None = None
+        self.split = 0.5               # position of the divider (0..1)
+        self._split_drag = False
+
+    def set_split(self, before: QImage | None, pos: float | None = None):
+        """Split view: ``before`` left of the divider, None switches it off."""
+        self._split_img = before
+        if pos is not None:
+            self.split = min(max(pos, 0.0), 1.0)
+        self.update()
+
+    def _split_active(self) -> bool:
+        return (self._split_img is not None and self._img is not None and self.mode == "normal"
+                and self._split_img.size() == self._img.size())
 
     def set_image(self, img: QImage | None, marker=None):
         self._img, self._marker = img, marker
@@ -236,6 +253,32 @@ class ImageView(QWidget):
             return
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.drawImage(t, self._img)
+        if self._split_active():
+            sx = t.left() + t.width() * self.split
+            src_w = self._img.width() * self.split
+            p.drawImage(QRectF(t.left(), t.top(), sx - t.left(), t.height()), self._split_img,
+                        QRectF(0, 0, src_w, self._img.height()))
+            p.setPen(QPen(QColor(255, 255, 255, 220), 1.5))
+            p.drawLine(QPointF(sx, t.top()), QPointF(sx, t.bottom()))
+            p.setBrush(QColor(255, 255, 255, 230))
+            p.setPen(Qt.NoPen)
+            cy = t.center().y()
+            p.drawEllipse(QPointF(sx, cy), 9, 9)
+            p.setPen(QPen(QColor(40, 40, 40), 1.5))
+            p.drawLine(QPointF(sx - 4, cy), QPointF(sx - 1, cy - 3))
+            p.drawLine(QPointF(sx - 4, cy), QPointF(sx - 1, cy + 3))
+            p.drawLine(QPointF(sx + 4, cy), QPointF(sx + 1, cy - 3))
+            p.drawLine(QPointF(sx + 4, cy), QPointF(sx + 1, cy + 3))
+            fm = p.fontMetrics()
+            for text, right in (("Vorher", False), ("Nachher", True)):
+                bw = fm.horizontalAdvance(text) + 14
+                x = sx + 8 if right else sx - 8 - bw
+                br = QRectF(x, t.top() + 8, bw, fm.height() + 6)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0, 0, 0, 150))
+                p.drawRoundedRect(br, 4, 4)
+                p.setPen(QColor(theme.TEXT))
+                p.drawText(br, Qt.AlignCenter, text)
         if self.label:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(0, 0, 0, 150))
@@ -276,6 +319,9 @@ class ImageView(QWidget):
         if rel is None or e.button() != Qt.LeftButton:
             return
         x, y = rel
+        if self._split_active() and abs((x - self.split) * self.target().width()) < 14:
+            self._split_drag = True
+            return
         if self.mode == "pipette":
             if 0 <= x <= 1 and 0 <= y <= 1:
                 self.picked.emit(x, y)
@@ -301,6 +347,13 @@ class ImageView(QWidget):
 
     def mouseMoveEvent(self, e):
         rel = self._rel(e.position())
+        if self._split_drag and rel is not None:
+            self.split = min(max(rel[0], 0.0), 1.0)
+            self.update()
+            return
+        if self._split_active() and rel is not None and self._drag is None and self.mode == "normal":
+            near = abs((rel[0] - self.split) * self.target().width()) < 14
+            self.setCursor(Qt.SplitHCursor if near else Qt.ArrowCursor)
         if self.mode == "crop" and rel is not None and self._drag is None:
             c = self.crop or (0, 0, 1, 1)
             t = self.target()
@@ -340,6 +393,10 @@ class ImageView(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
+        if self._split_drag:
+            self._split_drag = False
+            self.splitMoved.emit(self.split)
+            return
         if self._drag is not None:
             self._drag = None
             if self.crop and (self.crop[2] < 0.02 or self.crop[3] < 0.02):
@@ -507,6 +564,10 @@ class CurveEditor(QWidget):
         self._emit(False)
 
     def mouseReleaseEvent(self, e):
+        if self._split_drag:
+            self._split_drag = False
+            self.splitMoved.emit(self.split)
+            return
         if self._drag is not None:
             self._drag = None
             self._emit(True)

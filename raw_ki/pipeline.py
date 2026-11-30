@@ -1,11 +1,13 @@
 """Complete processing chain.
 
-    RAW -> (resize) -> AI denoise -> vignetting, white balance, exposure
+    RAW (optional pre-denoise on the sensor data) -> (resize)
+        -> AI denoise (luminance/colour/detail, optionally mask-weighted) -> sharpen
+        -> vignetting, white balance, exposure
         -> rotate 90° -> lens geometry + straighten + crop
-        -> AI colour/contrast (3D LUT) -> clarity, vibrance, saturation -> file
+        -> AI colour/contrast (3D LUT) -> clarity, vibrance, saturation -> curve -> grain -> file
 
 Denoising runs right after decoding so that its (expensive) result does not
-depend on any slider except the denoise strength – the GUI caches it.
+depend on any slider except the denoise sliders – the GUI caches it.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ import numpy as np
 
 from . import enhance, export_formats, masks
 from .color import apply_curve, linear_to_srgb, saturation, srgb_to_linear, wb_gains
-from .denoise import AIDenoiser, ClassicDenoiser, blend
+from .denoise import AIDenoiser, ClassicDenoiser, add_grain, blend, combine, mask_weight, sharpen
 from .geometry import Geometry, vignetting_gain
 from .lens import LensCorrection, find_correction
 from .metadata import PhotoInfo, read_info
@@ -111,7 +113,7 @@ class Processor:
         """Scene analysis + recommendations for an as-shot preview image."""
         from . import autoopt
 
-        sky, subject = masks_small if masks_small is not None else self.compute_masks(small)
+        sky, subject = masks_small if masks_small is not None else self.compute_masks(small, ev=self.scene_ev(path))
         faces = []
         fd = self.face_detector
         if fd is not None:
@@ -157,11 +159,12 @@ class Processor:
         return autoopt.analyze(small, info, sky, subject, faces, has_lens=lens is not None, corrected=corrected,
                                camera_preview=cam, render=render, lens_corrected=lens_corrected)
 
-    def auto_settings(self, path, base: Settings | None = None) -> tuple[Settings, object]:
-        """One-click optimisation of a file: (new settings, analysis)."""
+    def auto_settings(self, path, base: Settings | None = None, amount: float = 1.0) -> tuple[Settings, object]:
+        """One-click optimisation of a file: (new settings, analysis);
+        ``amount`` (0..1) scales the corrections."""
         small = resize_max(load_image(path, half_size=True), 1600)
         a = self.analyze(small, path)
-        return a.apply(base or Settings()), a
+        return a.apply(base or Settings(), amount), a
 
     def denoise_settings(self, path, base: Settings | None = None) -> tuple[Settings, str]:
         """``base`` with KI denoising switched on at the strength the measured noise calls for."""
@@ -173,8 +176,18 @@ class Processor:
         s.denoise, s.denoise_strength = True, round(strength, 2)
         return s, why
 
-    def compute_masks(self, img: np.ndarray, max_size: int = 1600):
-        """(sky, subject) masks with the size of ``img`` (subject may be None)."""
+    def scene_ev(self, path) -> float | None:
+        """Scene brightness from the EXIF data (helps the sky detection)."""
+        if path is None:
+            return None
+        try:
+            return masks.scene_ev(self.info(path))
+        except Exception:
+            return None
+
+    def compute_masks(self, img: np.ndarray, max_size: int = 1600, ev: float | None = None):
+        """(sky, subject) masks with the size of ``img`` (subject may be None);
+        ``ev``: scene brightness (``scene_ev``), rejects indoor "skies"."""
         small = resize_max(img, max_size)
         subject = None
         seg = self.segmenter
@@ -184,7 +197,7 @@ class Processor:
             except Exception as e:
                 log.warning("Motiverkennung fehlgeschlagen: %s", e)
         subject = masks.clean_subject(subject) if subject is not None else None
-        sky = masks.sky_mask(small, subject)
+        sky = masks.sky_mask(small, subject, ev)
         if small.shape[:2] != img.shape[:2]:
             size = (img.shape[1], img.shape[0])
             sky = cv2.resize(sky, size, interpolation=cv2.INTER_LINEAR)
@@ -226,23 +239,41 @@ class Processor:
             return None
 
     # ------------------------------------------------------------------
+    def is_classic(self) -> bool:
+        return isinstance(self.denoiser, ClassicDenoiser)
+
+    def raw_denoise_for(self, s: Settings) -> float:
+        """Strength of the RAW pre-denoise: the slider, or automatically a
+        light pass when only the classic (non-AI) denoiser is available."""
+        if s.raw_denoise > 0.001:
+            return s.raw_denoise
+        if s.denoise and s.denoise_strength > 0 and self.is_classic():
+            return 0.3 * s.denoise_strength
+        return 0.0
+
     def process_image(self, img: np.ndarray, s: Settings, lens: LensCorrection | None = None,
                       status: StatusFn | None = None, cancel: threading.Event | None = None,
-                      max_size: int = 0) -> np.ndarray:
+                      max_size: int = 0, ev: float | None = None) -> np.ndarray:
         status = status or (lambda m, f: None)
+        full_long = max(img.shape[:2])
         img = resize_for_output(img, s, max_size)
-        if s.denoise and s.denoise_strength > 0:
+        scale = max(img.shape[:2]) / max(full_long, 1)   # output pixels per sensor pixel
+        sky = subject = None
+        masked_dn = s.denoise and s.denoise_masked > 0.001
+        if masks.uses_masks(s) or masked_dn:
+            status("KI-Masken (Himmel/Motiv) …", 0.0)
+            sky, subject = self.compute_masks(img, ev=ev)
+        if s.denoise and (s.denoise_strength > 0 or s.denoise_color > 0):
             status("KI-Entrauschen …", 0.0)
             den = self.denoise(img, progress=lambda f: status("KI-Entrauschen …", f), cancel=cancel)
-            img = blend(img, den, s.denoise_strength)
+            img = denoise_finish(img, den, s, sky, subject, scale)
             del den
+        img = sharpen(img, s.sharpen, scale)
         status("Objektiv, Farbe und Kontrast …", 0.0)
         lens = lens if s.lens_enabled else None
         img = tone_stage(img, s, lens, (img.shape[1], img.shape[0]))
-        sky = subject = None
-        if masks.uses_masks(s):
-            status("KI-Masken (Himmel/Motiv) …", 0.3)
-            sky, subject = self.compute_masks(img)
+        if not masks.uses_masks(s):
+            sky = subject = None
         img = rotate90(img, s.rotate90)
         geo = make_geometry(img.shape[1], img.shape[0], s, lens)
         out = geo.apply(img)
@@ -253,6 +284,7 @@ class Processor:
             subject = geo.apply(rotate90(subject, s.rotate90))
         lut = self.predict_lut(out) if s.enhance else None
         out = look_stage(out, s, lut, None, sky, subject)
+        out = add_grain(out, s.grain, scale)
         status("Fertig", 1.0)
         return out
 
@@ -263,9 +295,9 @@ class Processor:
         status = status or (lambda m, f: None)
         status("RAW wird entwickelt …", 0.0)
         info = self.info(src)
-        img = load_image(src)
+        img = load_image(src, raw_denoise=self.raw_denoise_for(s))
         lens = find_correction(info) if s.lens_enabled else None
-        out = self.process_image(img, s, lens, status, cancel, opts.max_size)
+        out = self.process_image(img, s, lens, status, cancel, opts.max_size, ev=masks.scene_ev(info))
         del img
         if cancel is not None and cancel.is_set():
             from .denoise import Cancelled
@@ -288,6 +320,13 @@ class Processor:
         if opts.web_copy:
             web = resize_max(out, opts.web_size)
             written.append(export_formats.write("JPG", web, unique_path(out_dir / "Web" / f"{stem}.jpg"), 85, exif))
+        if opts.xmp_sidecar:
+            from .xmp import write_xmp
+
+            try:
+                write_xmp(src, s, rating)
+            except OSError as e:   # e.g. write-protected card: the export itself succeeded
+                log.warning("XMP für %s nicht geschrieben: %s", src.name, e)
         return written
 
 
@@ -310,6 +349,15 @@ def tone_stage(img: np.ndarray, s: Settings, lens: LensCorrection | None, full_s
     if hi.any():
         lin[hi] = 0.8 + 0.2 * np.tanh((lin[hi] - 0.8) / 0.2)
     return linear_to_srgb(lin)
+
+
+def denoise_finish(img: np.ndarray, den: np.ndarray, s: Settings, sky=None, subject=None,
+                   scale: float = 1.0) -> np.ndarray:
+    """Original + denoised image -> result of the denoise sliders."""
+    w = None
+    if s.denoise_masked > 0.001 and (sky is not None or subject is not None):
+        w = mask_weight(sky, subject, s.denoise_masked, s.denoise_strength)
+    return combine(img, den, s.denoise_strength, s.denoise_color, s.denoise_detail, w, scale)
 
 
 def rotate90(img: np.ndarray, k: int) -> np.ndarray:

@@ -21,6 +21,7 @@ from ..appdirs import log_file
 from ..color import wb_from_neutral
 from ..denoise import Cancelled
 from ..geometry import ASPECTS, aspect_crop
+from ..history import History
 from ..pipeline import Processor
 from ..raw_io import RAW_EXTENSIONS, SUPPORTED_EXTENSIONS, is_supported
 from ..settings import ExportOptions, PresetStore, Settings, SidecarStore, preset_settings
@@ -70,9 +71,8 @@ class MainWindow(QMainWindow):
         self._bg = ThreadPoolExecutor(1, thread_name_prefix="cards")
 
         self.current: PhotoItem | None = None
-        self.undo: list[Settings] = []
-        self.redo: list[Settings] = []
-        self._undo_base: Settings | None = None
+        self.hist = History()              # edit history of the current photo
+        self._bg_label = ""                # history label for a change made by a background job
         self.clipboard: Settings | None = None
         self._loading_ui = False
         self._last_result = None
@@ -184,6 +184,16 @@ class MainWindow(QMainWindow):
         self.a_auto = A("Automatisch optimieren", self.auto_optimize, "A")
         self.a_denoise = A("KI-Entrauschen", self.denoise_request, "D",
                            tip="Foto bzw. alle markierten Fotos entrauschen (Stärke nach gemessenem Rauschen)")
+        self.a_left = A("Verlauf && Schnappschüsse", self._toggle_left, "F7", checkable=True)
+        self.a_split = A("Vorher/Nachher geteilt", None, "Y")
+        self.a_split.triggered.connect(lambda: self.btn_split.toggle())
+        self.a_snapshot = A("Schnappschuss erstellen …", self.create_snapshot, "Ctrl+N")
+        self.a_xmp_save = A("Einstellungen als XMP speichern (Lightroom) …", self.xmp_save, "Ctrl+Shift+X",
+                            tip="Schreibt <Foto>.xmp neben die markierten Fotos – Lightroom liest sie mit "
+                                "„Metadaten aus Datei lesen“")
+        self.a_xmp_load = A("XMP aus Lightroom importieren …", self.xmp_load, "Ctrl+Shift+L",
+                            tip="Übernimmt Belichtung, Kontrast/Tonwerte, Gradationskurve, Klarheit, Dynamik, "
+                                "Sättigung, Freistellung, Objektivkorrektur und Bewertung aus <Foto>.xmp")
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -196,9 +206,12 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_export)
         m.addSeparator()
+        m.addAction(self.a_xmp_save)
+        m.addAction(self.a_xmp_load)
+        m.addSeparator()
         m.addAction(self.a_quit)
         m = mb.addMenu("&Bearbeiten")
-        for a in (self.a_undo, self.a_redo, None, self.a_copy, self.a_paste, self.a_reset, None):
+        for a in (self.a_undo, self.a_redo, self.a_snapshot, None, self.a_copy, self.a_paste, self.a_reset, None):
             m.addSeparator() if a is None else m.addAction(a)
         self.preset_menu = m.addMenu("Preset anwenden")
         self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
@@ -208,7 +221,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_prefs)
         m = mb.addMenu("&Ansicht")
-        for a in (self.a_gallery, self.a_edit, None, self.a_detail, self.a_crop, self.a_pipette, None, self.a_full):
+        for a in (self.a_gallery, self.a_edit, None, self.a_left, self.a_detail, self.a_split, self.a_crop,
+                  self.a_pipette, None, self.a_full):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Werkzeuge")
         for a in (self.a_auto, self.a_denoise, None, self.a_hdr, self.a_pano, None, self.a_series, self.a_series_reject, None,
@@ -360,14 +374,18 @@ class MainWindow(QMainWindow):
         self.btn_detail.setToolTip("100 %-Ansicht (Z) – im ganzen Bild klicken wählt die Stelle")
         self.btn_before = QPushButton("Vorher")
         self.btn_before.setToolTip("Gedrückt halten (oder Taste B) zeigt das Original")
-        self.btn_compare = QPushButton("◫ Vergleich")
+        self.btn_compare = QPushButton("◫ Nebeneinander")
         self.btn_compare.setCheckable(True)
+        self.btn_compare.setToolTip("Vorher und Nachher nebeneinander")
+        self.btn_split = QPushButton("◧ Geteilt")
+        self.btn_split.setCheckable(True)
+        self.btn_split.setToolTip("Vorher/Nachher in einem Bild, Trennlinie verschiebbar (Y)")
         self.btn_crop = QPushButton("⛶ Zuschneiden")
         self.btn_crop.setCheckable(True)
         self.btn_pipette = QPushButton("⊙ Pipette")
         self.btn_pipette.setCheckable(True)
         self.btn_pipette.setToolTip("Klicke auf etwas Neutralgraues/Weißes, um den Weißabgleich zu setzen (W)")
-        for b in (self.btn_detail, self.btn_before, self.btn_compare, self.btn_crop, self.btn_pipette):
+        for b in (self.btn_detail, self.btn_before, self.btn_compare, self.btn_split, self.btn_crop, self.btn_pipette):
             bar.addWidget(b)
         bar.addStretch(1)
         self.photo_title = QLabel()
@@ -401,11 +419,53 @@ class MainWindow(QMainWindow):
         self.strip.setItemDelegate(GalleryDelegate(self.library, compact=True))
         self.strip.setContextMenuPolicy(Qt.CustomContextMenu)
         ll.addWidget(self.strip)
+        self.left_panel = self._build_left_panel()
+        split.addWidget(self.left_panel)
         split.addWidget(left)
         split.addWidget(self._build_panel())
-        split.setStretchFactor(0, 1)
-        split.setSizes([1200, 400])
+        split.setStretchFactor(1, 1)
+        split.setCollapsible(1, False)
+        split.setSizes([230, 1100, 400])
+        show_left = str(self.qs.value("left_panel", "true")).lower() == "true"
+        self.left_panel.setVisible(show_left)
+        self.a_left.setChecked(show_left)
         return split
+
+    def _build_left_panel(self):
+        """Lightroom-like left panel: snapshots and history."""
+        panel = QFrame()
+        panel.setObjectName("panel")
+        panel.setMinimumWidth(190)
+        panel.setMaximumWidth(320)
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(0, 0, 0, 6)
+        pl.setSpacing(0)
+        sec = Section("Schnappschüsse")
+        self.snap_list = QListWidget()
+        self.snap_list.setToolTip("Klick: Stand wiederherstellen · Doppelklick: umbenennen")
+        self.snap_list.setMinimumHeight(70)
+        self.snap_list.setMaximumHeight(160)
+        sec.add(self.snap_list)
+        row = QHBoxLayout()
+        self.btn_snap_add = QPushButton("＋ Neu")
+        self.btn_snap_add.setToolTip("Aktuellen Stand als Schnappschuss speichern (Strg+N)")
+        self.btn_snap_del = QPushButton("− Löschen")
+        row.addWidget(self.btn_snap_add)
+        row.addWidget(self.btn_snap_del)
+        sec.add_layout(row)
+        pl.addWidget(sec)
+        sec = Section("Verlauf")
+        self.hist_list = QListWidget()
+        self.hist_list.setToolTip("Klick auf einen Schritt stellt diesen Stand wieder her.\n"
+                                  "Eine neue Änderung danach verwirft die späteren Schritte.")
+        sec.add(self.hist_list)
+        self.btn_hist_clear = QPushButton("Verlauf leeren")
+        self.btn_hist_clear.setObjectName("flat")
+        sec.add(self.btn_hist_clear)
+        sec.body_layout.setStretch(0, 1)
+        sec.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        pl.addWidget(sec, 1)
+        return panel
 
     def _build_panel(self):
         scroll = QScrollArea()
@@ -439,6 +499,10 @@ class MainWindow(QMainWindow):
         self.btn_auto.setToolTip("Erkennt die Art des Fotos (Landschaft, Porträt, Nacht, Gegenlicht …) und wendet "
                                  "die empfohlenen Korrekturen mit einem Klick an (Taste A)")
         sec.add(self.btn_auto)
+        self.s_auto_amount = sec.add(ValueSlider("Stärke", 0, 1, 1.0, 0.01, pct,
+                                                 "Wie stark die Auto-Optimierung eingreift (0–100 %); "
+                                                 "gilt auch für die Stapelverarbeitung"))
+        self.s_auto_amount.setValue(min(max(float(self.qs.value("auto_amount", 1.0)), 0.0), 1.0))
         self.auto_label = QLabel("Analysiert Szene, Belichtung, Rauschen, Farbstich, Himmel, Motiv und Gesichter.")
         self.auto_label.setObjectName("dim")
         self.auto_label.setWordWrap(True)
@@ -500,8 +564,35 @@ class MainWindow(QMainWindow):
         self.btn_denoise.setToolTip("Misst das Rauschen und schaltet das KI-Entrauschen mit passender Stärke ein (D).\n"
                                     "Sind mehrere Fotos markiert, gilt es für alle markierten.")
         self.cb_denoise = sec.add(QCheckBox("aktiv"))
-        self.s_denoise = sec.add(ValueSlider("Stärke", 0, 1, 1.0, 0.01, pct,
-                                             "Mischung zwischen Original und KI-Ergebnis"))
+        t = QLabel("RAUSCHREDUZIERUNG")
+        t.setObjectName("sub")
+        sec.add(t)
+        self.s_denoise = sec.add(ValueSlider("Luminanz", 0, 1, 1.0, 0.01, pct,
+                                             "Entfernt Helligkeitsrauschen (Körnigkeit)"))
+        self.s_dn_color = sec.add(ValueSlider("Farbe", 0, 1, 1.0, 0.01, pct,
+                                              "Entfernt Farbrauschen (bunte Flecken) – getrennt vom Helligkeitsrauschen"))
+        self.s_dn_detail = sec.add(ValueSlider("Details", 0, 1, 0.2, 0.01, pct,
+                                               "Holt feine Strukturen (Haare, Laub, Stoff) zurück; flache Flächen "
+                                               "wie Himmel bleiben glatt"))
+        self.s_dn_masked = sec.add(ValueSlider("Himmel/Motiv", 0, 1, 0.0, 0.01, pct,
+                                               "Maskenbasiert: Himmel und Hintergrund stärker entrauschen, "
+                                               "das Motiv (Person, Hauptobjekt) schonender"))
+        self.s_raw_dn = sec.add(ValueSlider("RAW-Vorentrauschen", 0, 1, 0.0, 0.01, pct,
+                                            "Glättet die Sensordaten vor dem Demosaicing. Mit dem KI-Modell meist "
+                                            "nicht nötig (gemessen leicht schlechter); hilft ohne KI-Modell und bei "
+                                            "ausgeschaltetem KI-Entrauschen."))
+        hint = QLabel("Die Gesamtansicht zeigt eine schnelle Näherung – die KI rechnet in der 100 %-Ansicht "
+                      "und beim Export.")
+        hint.setObjectName("dim")
+        hint.setWordWrap(True)
+        sec.add(hint)
+        t = QLabel("SCHÄRFEN & KORN")
+        t.setObjectName("sub")
+        sec.add(t)
+        self.s_sharpen = sec.add(ValueSlider("Schärfen", 0, 1, 0.0, 0.01, pct,
+                                             "Kantenbetontes Nachschärfen – schärft kein Rauschen in glatten Flächen"))
+        self.s_grain = sec.add(ValueSlider("Korn", 0, 1, 0.0, 0.01, pct,
+                                           "Feines Filmkorn, wirkt nach starkem Entrauschen natürlicher"))
         pl.addWidget(sec)
 
         sec = Section("Masken · Himmel && Motiv", expanded=False)
@@ -623,12 +714,22 @@ class MainWindow(QMainWindow):
         self.btn_detail.toggled.connect(self._detail_toggled)
         self.btn_before.pressed.connect(lambda: self._show_before(True))
         self.btn_before.released.connect(lambda: self._show_before(False))
-        self.btn_compare.toggled.connect(lambda on: (self.view_before.setVisible(on), self._refresh_views()))
+        self.btn_compare.toggled.connect(self._compare_toggled)
+        self.btn_split.toggled.connect(self._split_toggled)
+        self.s_auto_amount.valueChanged.connect(self._auto_amount_changed)
+        self.s_auto_amount.committed.connect(self._auto_amount_committed)
+        self.hist_list.itemClicked.connect(self._hist_clicked)
+        self.btn_hist_clear.clicked.connect(self._hist_clear)
+        self.snap_list.itemClicked.connect(self._snap_clicked)
+        self.snap_list.itemDoubleClicked.connect(self._snap_rename)
+        self.btn_snap_add.clicked.connect(self.create_snapshot)
+        self.btn_snap_del.clicked.connect(self._snap_delete)
         self.btn_crop.toggled.connect(self._crop_mode)
         self.btn_pipette.toggled.connect(self._pipette_mode)
 
         # edit controls
-        for s in (self.s_denoise, self.s_temp, self.s_tint, self.s_exposure, self.s_enhance, self.s_local,
+        for s in (self.s_denoise, self.s_dn_color, self.s_dn_detail, self.s_dn_masked, self.s_raw_dn,
+                  self.s_sharpen, self.s_grain, self.s_temp, self.s_tint, self.s_exposure, self.s_enhance, self.s_local,
                   self.s_vibrance, self.s_saturation, self.s_dist, self.s_vig, self.s_angle, self.s_sky_exp,
                   self.s_sky_sat, self.s_sky_temp, self.s_sub_exp, self.s_sub_clar, self.s_sub_sat):
             s.valueChanged.connect(self._on_edit)
@@ -792,6 +893,9 @@ class MainWindow(QMainWindow):
             if self.current is not None:
                 self._ui_from_settings(self.current.state.settings)
                 self.engine.set_settings(self.current.state.settings)
+                if self.hist.push(self.current.state.settings, self._bg_label or None):
+                    self._history_changed()
+                self._bg_label = ""
             return
         new = self.add_paths(paths, select_first=False)
         self.showNormal()
@@ -907,20 +1011,21 @@ class MainWindow(QMainWindow):
         if self.btn_pipette.isChecked():
             self.btn_pipette.setChecked(False)
         self.current = item
-        self.undo.clear()
-        self.redo.clear()
+        self.hist = History()
         self._last_result = None
         self._auto = None
         self.auto_list.clear()
         self.auto_list.hide()
         self.auto_label.setText("Analysiert Szene, Belichtung, Rauschen, Farbstich, Himmel, Motiv und Gesichter.")
         if item is None:
+            self._fill_history()
+            self._fill_snapshots()
             self.engine.open(None, Settings())
             self.view.set_text("Wähle ein Foto in der Galerie aus.")
             self.view_before.set_image(None)
             self.photo_title.setText("")
             return
-        self._undo_base = item.state.settings.copy()
+        self._load_history(item)
         self._ui_from_settings(item.state.settings)
         self.view.set_text(f"Lade {item.name} …")
         self.view_before.set_image(None)
@@ -986,6 +1091,8 @@ class MainWindow(QMainWindow):
         after = res["before"] if self._showing_before else res["after"]
         self.view.label = "Vorher" if self._showing_before else ""
         self.view.set_image(after, None)   # no box marking the 100 % window – it only distracted
+        split = self.btn_split.isChecked() and not self._showing_before
+        self.view.set_split(res["before"] if split else None)
         if self.btn_compare.isChecked():
             self.view_before.set_image(res["before"])
 
@@ -1097,6 +1204,12 @@ class MainWindow(QMainWindow):
         try:
             self.cb_denoise.setChecked(s.denoise)
             self.s_denoise.setValue(s.denoise_strength)
+            self.s_dn_color.setValue(s.denoise_color)
+            self.s_dn_detail.setValue(s.denoise_detail)
+            self.s_dn_masked.setValue(s.denoise_masked)
+            self.s_raw_dn.setValue(s.raw_denoise)
+            self.s_sharpen.setValue(s.sharpen)
+            self.s_grain.setValue(s.grain)
             self.s_temp.setValue(s.wb_temp)
             self.s_tint.setValue(s.wb_tint)
             self.s_exposure.setValue(s.exposure)
@@ -1119,7 +1232,7 @@ class MainWindow(QMainWindow):
             self.s_sub_clar.setValue(s.subject_clarity)
             self.s_sub_sat.setValue(s.subject_saturation)
             self.aspect.setCurrentText(s.crop_aspect if s.crop_aspect in ASPECTS else "Frei")
-            for w in (self.s_denoise,):
+            for w in self._denoise_sliders():
                 w.setEnabled(s.denoise)
             self.s_enhance.setEnabled(s.enhance)
             for w in (self.s_dist, self.s_vig, self.cb_ca, self.cb_autoscale):
@@ -1131,6 +1244,12 @@ class MainWindow(QMainWindow):
         s = self.current.state.settings.copy() if self.current else Settings()
         s.denoise = self.cb_denoise.isChecked()
         s.denoise_strength = self.s_denoise.value()
+        s.denoise_color = self.s_dn_color.value()
+        s.denoise_detail = self.s_dn_detail.value()
+        s.denoise_masked = self.s_dn_masked.value()
+        s.raw_denoise = self.s_raw_dn.value()
+        s.sharpen = self.s_sharpen.value()
+        s.grain = self.s_grain.value()
         s.wb_temp, s.wb_tint = self.s_temp.value(), self.s_tint.value()
         s.exposure = self.s_exposure.value()
         s.enhance = self.cb_enhance.isChecked()
@@ -1209,8 +1328,8 @@ class MainWindow(QMainWindow):
 
     def _apply_auto(self):
         base, analysis = self._auto
-        s = analysis.apply(base)
-        self._apply(s, commit=True)
+        s = analysis.apply(base, self.s_auto_amount.value())
+        self._apply(s, commit=True, label=f"Auto-Optimierung {self.s_auto_amount.value() * 100:.0f} %")
         self._ui_from_settings(s)
 
     def auto_optimize_selection(self):
@@ -1221,6 +1340,7 @@ class MainWindow(QMainWindow):
     def _auto_items(self, items):
         self._flush_save()
         proc, lib = self.processor, self.library
+        amount = self.s_auto_amount.value()
 
         def run(progress, cancel):
             done = 0
@@ -1229,7 +1349,7 @@ class MainWindow(QMainWindow):
                     break
                 progress(f"Auto-Optimierung {n + 1}/{len(items)}: {it.name}", n / len(items))
                 try:
-                    s, a = proc.auto_settings(it.path, it.state.settings)
+                    s, a = proc.auto_settings(it.path, it.state.settings, amount)
                     it.state.settings = s
                     it.state.edited = True
                     lib.save_state(it)
@@ -1238,6 +1358,7 @@ class MainWindow(QMainWindow):
                     log.warning("Auto-Optimierung von %s: %s", it.path, e)
                     it.error = f"Auto-Optimierung fehlgeschlagen: {e}"
             if self.current in items:
+                self._bg_label = f"Auto-Optimierung {amount * 100:.0f} %"
                 self.externalPaths.emit([])   # refresh the editor via the GUI thread
             return f"{done} Foto(s) automatisch optimiert"
         self.jobs.submit("Auto-Optimierung", run)
@@ -1281,6 +1402,7 @@ class MainWindow(QMainWindow):
                     log.warning("Entrauschen von %s: %s", it.path, e)
                     it.error = f"Entrauschen fehlgeschlagen: {e}"
             if self.current in items:
+                self._bg_label = "KI-Entrauschen eingeschaltet"
                 self.externalPaths.emit([])   # refresh the editor via the GUI thread
             if len(items) == 1 and done:
                 return f"KI-Entrauschen eingeschaltet ({s.denoise_strength * 100:.0f} %, {why})"
@@ -1301,7 +1423,8 @@ class MainWindow(QMainWindow):
         if self._loading_ui or self.current is None:
             return
         s = self._settings_from_ui()
-        self.s_denoise.setEnabled(s.denoise)
+        for w in self._denoise_sliders():
+            w.setEnabled(s.denoise)
         self.s_enhance.setEnabled(s.enhance)
         for w in (self.s_dist, self.s_vig, self.cb_ca, self.cb_autoscale):
             w.setEnabled(s.lens_enabled)
@@ -1316,44 +1439,223 @@ class MainWindow(QMainWindow):
         self._apply(s, commit=True)
         self._ui_from_settings(s)
 
-    def _apply(self, s: Settings, commit: bool):
+    def _apply(self, s: Settings, commit: bool, label: str | None = None):
         item = self.current
         item.state.settings = s
         item.state.edited = True
         self.engine.set_settings(s)
         self.save_timer.start()
         if commit:
-            self._commit()
+            self._commit(label=label)
 
-    def _commit(self, *_):
+    def _commit(self, *_, label: str | None = None):
         if self._loading_ui or self.current is None:
             return
-        cur = self.current.state.settings
-        if self._undo_base is not None and cur.to_dict() != self._undo_base.to_dict():
-            self.undo.append(self._undo_base)
-            del self.undo[:-MAX_UNDO]
-            self.redo.clear()
-        self._undo_base = cur.copy()
+        if self.hist.push(self.current.state.settings, label):
+            self._history_changed()
 
     def do_undo(self):
-        if not self.undo or self.current is None:
+        if self.current is None:
             return
-        self.redo.append(self.current.state.settings.copy())
-        s = self.undo.pop()
-        self._restore(s)
+        s = self.hist.undo()
+        if s is not None:
+            self._restore(s)
 
     def do_redo(self):
-        if not self.redo or self.current is None:
+        if self.current is None:
             return
-        self.undo.append(self.current.state.settings.copy())
-        self._restore(self.redo.pop())
+        s = self.hist.redo()
+        if s is not None:
+            self._restore(s)
 
     def _restore(self, s: Settings):
-        self._undo_base = s.copy()
         self.current.state.settings = s.copy()
         self._ui_from_settings(s)
         self.engine.set_settings(s)
-        self.save_timer.start()
+        self._history_changed()
+
+    # ---------------------------------------------------------- history / snapshots
+    def _load_history(self, item: PhotoItem):
+        h = History.from_list(item.state.history) if item.state.history else History()
+        cur = h.current()
+        if cur is None:
+            h.reset(item.state.settings, "Geöffnet")
+        elif cur.to_dict() != item.state.settings.to_dict():
+            h.push(item.state.settings, "Außerhalb geändert (Stapel/Einfügen)")
+        self.hist = h
+        self._fill_history()
+        self._fill_snapshots()
+
+    def _history_changed(self):
+        if self.current is not None:
+            self.current.state.history = self.hist.to_list()
+            self.save_timer.start()
+        self._fill_history()
+
+    def _fill_history(self):
+        self.hist_list.blockSignals(True)
+        self.hist_list.clear()
+        for i in range(len(self.hist.steps) - 1, -1, -1):   # newest on top, like Lightroom
+            label = self.hist.steps[i][0]
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, i)
+            if i > self.hist.pos:
+                it.setForeground(Qt.gray)
+            self.hist_list.addItem(it)
+            if i == self.hist.pos:
+                it.setSelected(True)
+                self.hist_list.setCurrentItem(it)
+        self.hist_list.blockSignals(False)
+        self.a_undo.setEnabled(self.hist.can_undo() and self.pages.currentIndex() == 1)
+        self.a_redo.setEnabled(self.hist.can_redo() and self.pages.currentIndex() == 1)
+
+    def _hist_clicked(self, it):
+        if self.current is None:
+            return
+        s = self.hist.goto(int(it.data(Qt.UserRole)))
+        if s is not None:
+            self._restore(s)
+
+    def _hist_clear(self):
+        if self.current is None:
+            return
+        self.hist.reset(self.current.state.settings, "Verlauf geleert")
+        self._history_changed()
+
+    def _fill_snapshots(self):
+        self.snap_list.clear()
+        if self.current is None:
+            return
+        for name, _ in self.current.state.snapshots:
+            self.snap_list.addItem(name)
+
+    def create_snapshot(self):
+        if self.current is None:
+            return
+        n = len(self.current.state.snapshots) + 1
+        default = time.strftime("%d.%m.%Y %H:%M")
+        name, ok = QInputDialog.getText(self, "Schnappschuss erstellen", "Name des Schnappschusses:",
+                                        text=f"Schnappschuss {n} – {default}")
+        if not ok:
+            return
+        name = name.strip() or f"Schnappschuss {n}"
+        self.current.state.snapshots.append([name, self.current.state.settings.to_dict()])
+        self.library.save_state(self.current)
+        self._fill_snapshots()
+        self.statusBar().showMessage(f"Schnappschuss „{name}“ gespeichert", 3000)
+
+    def _snap_clicked(self, it):
+        if self.current is None:
+            return
+        row = self.snap_list.row(it)
+        name, d = self.current.state.snapshots[row]
+        s = Settings.from_dict(d)
+        self._apply(s, commit=True, label=f"Schnappschuss: {name}")
+        self._ui_from_settings(s)
+
+    def _snap_rename(self, it):
+        row = self.snap_list.row(it)
+        snaps = self.current.state.snapshots
+        name, ok = QInputDialog.getText(self, "Schnappschuss umbenennen", "Neuer Name:", text=snaps[row][0])
+        if ok and name.strip():
+            snaps[row][0] = name.strip()
+            self.library.save_state(self.current)
+            self._fill_snapshots()
+
+    def _snap_delete(self):
+        if self.current is None or self.snap_list.currentRow() < 0:
+            return
+        del self.current.state.snapshots[self.snap_list.currentRow()]
+        self.library.save_state(self.current)
+        self._fill_snapshots()
+
+    def _toggle_left(self, on):
+        self.left_panel.setVisible(on)
+        self.qs.setValue("left_panel", "true" if on else "false")
+
+    # ---------------------------------------------------------- compare views
+    def _compare_toggled(self, on):
+        if on and self.btn_split.isChecked():
+            self.btn_split.setChecked(False)
+        self.view_before.setVisible(on)
+        self._refresh_views()
+
+    def _split_toggled(self, on):
+        if on and self.btn_compare.isChecked():
+            self.btn_compare.setChecked(False)
+        self._refresh_views()
+
+    def _denoise_sliders(self):
+        return (self.s_denoise, self.s_dn_color, self.s_dn_detail, self.s_dn_masked)
+
+    def _auto_amount_changed(self, v):
+        self.qs.setValue("auto_amount", float(v))
+        if self._auto is not None and self.current is not None and not self._loading_ui:
+            base, analysis = self._auto
+            s = analysis.apply(base, v)
+            self._apply(s, commit=False)
+            self._ui_from_settings(s)
+
+    def _auto_amount_committed(self, *_):
+        if self._auto is not None and self.current is not None:
+            self._commit(label=f"Auto-Stärke {self.s_auto_amount.value() * 100:.0f} %")
+
+    # ---------------------------------------------------------- XMP (Lightroom)
+    def _xmp_targets(self) -> list[PhotoItem]:
+        sel = self._selected_items()
+        if self.pages.currentIndex() == 1 and len(sel) <= 1 and self.current is not None:
+            return [self.current]
+        return sel
+
+    def xmp_save(self):
+        from ..xmp import write_xmp
+
+        self._flush_save()
+        items = self._xmp_targets()
+        ok, failed = 0, []
+        for it in items:
+            try:
+                write_xmp(it.path, it.state.settings, it.state.rating)
+                ok += 1
+            except OSError as e:
+                failed.append(f"{it.name}: {e}")
+        msg = f"XMP für {ok} Foto(s) gespeichert – in Lightroom: Metadaten → „Metadaten aus Datei lesen“"
+        if failed:
+            QMessageBox.warning(self, "XMP speichern", msg + "\n\nFehler:\n" + "\n".join(failed[:10]))
+        else:
+            self.statusBar().showMessage(msg, 8000)
+
+    def xmp_load(self):
+        from ..xmp import read_xmp
+
+        self._flush_save()
+        items = self._xmp_targets()
+        found = 0
+        for it in items:
+            try:
+                r = read_xmp(it.path, it.state.settings)
+            except Exception as e:
+                log.warning("XMP von %s nicht lesbar: %s", it.path, e)
+                r = None
+            if r is None:
+                continue
+            s, rating, source = r
+            found += 1
+            if rating:
+                self.library.set_rating(it, rating)
+            if it is self.current:
+                self._apply(s, commit=True, label="XMP-Import (Lightroom)" if source == "lightroom" else "XMP-Import")
+                self._ui_from_settings(s)
+            else:
+                self.library.set_settings(it, s)
+        if found:
+            self.statusBar().showMessage(f"Einstellungen aus XMP für {found} Foto(s) übernommen "
+                                         "(Weißabgleich in Kelvin und lokale Korrekturen werden nicht übertragen)",
+                                         8000)
+        else:
+            QMessageBox.information(self, "XMP importieren",
+                                    "Zu den gewählten Fotos wurde keine XMP-Datei mit Entwicklungseinstellungen "
+                                    "gefunden (erwartet wird z. B. DSC00085.xmp neben DSC00085.ARW).")
 
     def _save_current(self):
         if self.current is not None:
@@ -1386,7 +1688,7 @@ class MainWindow(QMainWindow):
         for it in items:
             s = preset_settings(values, it.state.settings)
             if it is self.current:
-                self._apply(s, commit=True)
+                self._apply(s, commit=True, label=f"Preset: {name}")
                 self._ui_from_settings(s)
             else:
                 self.library.set_settings(it, s)
@@ -1419,7 +1721,7 @@ class MainWindow(QMainWindow):
         for it in items:
             s = self._default_settings()
             if it is self.current:
-                self._apply(s, commit=True)
+                self._apply(s, commit=True, label="Auf Standard zurückgesetzt")
                 self._ui_from_settings(s)
             else:
                 self.library.set_settings(it, s)
@@ -1456,7 +1758,7 @@ class MainWindow(QMainWindow):
         for it in items:
             s = it.state.settings.merged(src, groups)
             if it is self.current:
-                self._apply(s, commit=True)
+                self._apply(s, commit=True, label="Einstellungen eingefügt")
                 self._ui_from_settings(s)
             else:
                 self.library.set_settings(it, s)

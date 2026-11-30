@@ -62,6 +62,41 @@ def test_gui_workflow(window, tmp_path):
     assert w.current.state.settings.exposure == 0.0
     w.do_redo()
     assert w.current.state.settings.exposure == pytest.approx(0.5)
+    # history list (newest on top), jump back by clicking, snapshot, split view
+    assert w.hist_list.item(0).text().startswith("Belichtung")
+    w._hist_clicked(w.hist_list.item(w.hist_list.count() - 1))
+    assert w.current.state.settings.exposure == 0.0
+    w.do_redo()
+    assert w.current.state.settings.exposure == pytest.approx(0.5)
+    monkeypatch_snap = QtWidgets.QInputDialog.getText
+    QtWidgets.QInputDialog.getText = staticmethod(lambda *a, **k: ("Hell", True))
+    try:
+        w.create_snapshot()
+    finally:
+        QtWidgets.QInputDialog.getText = monkeypatch_snap
+    assert w.snap_list.count() == 1
+    w.s_exposure.setValue(-1.0, emit=True)
+    w.s_exposure.committed.emit()
+    w._snap_clicked(w.snap_list.item(0))
+    assert w.current.state.settings.exposure == pytest.approx(0.5)
+    assert w.hist_list.item(0).text() == "Schnappschuss: Hell"
+    w.btn_split.setChecked(True)
+    assert not w.btn_compare.isChecked()
+    w._refresh_views()
+    assert w.view._split_img is not None
+    w.btn_split.setChecked(False)
+    # XMP for Lightroom: save, change, import again
+    w.xmp_save()
+    assert w.current.path.with_suffix(".xmp").exists()
+    w.s_exposure.setValue(1.5, emit=True)
+    w.s_exposure.committed.emit()
+    w.xmp_load()
+    assert w.current.state.settings.exposure == pytest.approx(0.5)
+    # new denoise/detail sliders reach the settings
+    w.s_sharpen.setValue(0.3, emit=True)
+    w.s_grain.setValue(0.2, emit=True)
+    assert w.current.state.settings.sharpen == pytest.approx(0.3)
+    assert w.current.state.settings.grain == pytest.approx(0.2)
 
     # one-click auto optimisation, then untick a recommendation
     w.auto_optimize()
@@ -75,6 +110,10 @@ def test_gui_workflow(window, tmp_path):
 
     w.auto_list.item(look).setCheckState(Qt.Unchecked)
     assert w.current.state.settings.local_contrast == pytest.approx(base.local_contrast)
+    # auto strength: 0 % gives back the settings from before the optimisation
+    w.s_auto_amount.setValue(0.0, emit=True)
+    assert w.current.state.settings.exposure == pytest.approx(base.exposure)
+    w.s_auto_amount.setValue(1.0, emit=True)
     w.do_undo()
 
     # denoising never starts by itself – only with the button (D)

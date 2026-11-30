@@ -72,9 +72,36 @@ class SubjectSegmenter:
         return np.clip(m, 0, 1)
 
 
-def sky_mask(img: np.ndarray, subject: np.ndarray | None = None) -> np.ndarray:
-    """Sky probability (0..1) for an sRGB image (any size)."""
+def scene_ev(info) -> float | None:
+    """Scene brightness (EV at ISO 100) from the exposure data, None if unknown.
+    Daylight outdoors is about 10–16, indoors 4–8, night below 4."""
+    import math
+
+    try:
+        if info is not None and info.fnumber and info.exposure and info.iso:
+            return math.log2(info.fnumber ** 2 / info.exposure) - math.log2(info.iso / 100)
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    return None
+
+
+# Below this scene brightness there is no daylight sky in the photo (indoors,
+# night); up to SKY_EV_STRICT only clearly blue regions count (a window).
+SKY_EV_MIN = 7.5
+SKY_EV_STRICT = 9.5
+
+
+def sky_mask(img: np.ndarray, subject: np.ndarray | None = None, ev: float | None = None) -> np.ndarray:
+    """Sky probability (0..1) for an sRGB image (any size).
+
+    ``ev`` is the scene brightness from the EXIF data (see ``scene_ev``): an
+    evenly lit wall indoors looks exactly like an overcast sky, but it is
+    hundreds of times darker – so dim scenes get no or only a strict sky.
+    """
     h, w = img.shape[:2]
+    if ev is not None and ev < SKY_EV_MIN:
+        return np.zeros((h, w), np.float32)
+    strict = ev is not None and ev < SKY_EV_STRICT
     s = 512 / max(h, w)
     small = cv2.resize(img, (max(8, round(w * s)), max(8, round(h * s))), interpolation=cv2.INTER_AREA)
     small = small.astype(np.float32)
@@ -91,6 +118,7 @@ def sky_mask(img: np.ndarray, subject: np.ndarray | None = None) -> np.ndarray:
     texture = cv2.blur(np.hypot(gx, gy), (7, 7))
     smooth = texture < 0.12
     cand = (blue | overcast | sunset) & smooth
+    sub = None
     if subject is not None:
         sub = cv2.resize(subject.astype(np.float32), (sw, sh), interpolation=cv2.INTER_AREA)
         cand &= sub < 0.5
@@ -108,15 +136,28 @@ def sky_mask(img: np.ndarray, subject: np.ndarray | None = None) -> np.ndarray:
         cy = cents[i][1] / sh
         top_len = float((labels[:top_band] == i).any(axis=0).mean())   # share of the top edge
         lum = float(gray[comp].mean())
+        v = float(np.median(val[comp]))
         blue_share = float(blue[comp].mean())
         # The sky is (almost) always brighter than the rest of the photo and
         # sits at the top. Blue regions are trusted more than grey/red ones
         # (walls, tables, blurred backgrounds look alike).
         if blue_share > 0.6:
-            ok = (top_len > 0.05 or (area > 0.02 and cy < 0.4)) and lum > 0.8 * med
+            # a dull blue-grey (painted door, wall in the shade) is no sky – a
+            # dark blue sky only counts when it fills the top of the photo
+            bright_enough = v >= (0.45 if top_len >= 0.3 else 0.5) or top_len > 0.5
+            if top_len > 0.05:
+                ok = lum > 0.8 * med and bright_enough
+            else:   # sky seen between trees/buildings, not touching the top
+                ok = area > 0.04 and cy < 0.4 and v >= 0.45 and lum > 1.3 * med
+                # large and bright (also fisheye/uncorrected corners where the top edge is black)
+                ok = ok or (area > 0.1 and cy < 0.5 and v >= 0.55 and lum > 0.9 * med)
+        elif strict:
+            ok = False
         else:
             # (capped: in very bright, hazy photos the sky cannot be 1.3x brighter)
             ok = top_len > 0.25 and cy < 0.45 and lum > max(min(1.3 * med, 0.85), p60) and lum > 0.35
+            # burnt-out white sky behind branches: small pieces, far brighter than the rest
+            ok = ok or (top_len > 0.1 and cy < 0.35 and lum > 2.5 * med and v > 0.9)
         keep[i] = ok
     core = keep[labels]
     if core.sum() < 0.005 * sh * sw:
@@ -128,11 +169,28 @@ def sky_mask(img: np.ndarray, subject: np.ndarray | None = None) -> np.ndarray:
     spread = lab[core].std(0) + np.array([6.0, 4.0, 4.0])
     dist = np.sqrt((((lab - ref) / spread) ** 2).sum(-1))
     similar = dist < 2.5
-    if subject is not None:
+    if not strict:
+        # Sunset/sunrise: lit clouds (orange, pink, yellow) between the blue
+        # parts – bright, warm and above the (dark) landscape.
+        core_lum = float(gray[core].mean())
+        rows = np.where(core.any(axis=1))[0]
+        horizon = int(np.percentile(np.where(core)[0], 95)) if rows.size else 0
+        above = np.zeros_like(core)
+        above[:max(horizon, int(sh * 0.15)) + 1] = True
+        warm_cloud = ((hue < 55) | (hue > 300)) & (sat > 0.15) & (gray > max(0.6 * core_lum, 1.2 * med)) & above
+        similar |= warm_cloud
+        # clearly lit clouds are sky even where they do not touch the blue part
+        lit = (warm_cloud & (sat > 0.25) & (val > 0.5) & (gray > 1.8 * med)).astype(np.uint8)
+        lit = cv2.morphologyEx(lit, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        nl, ll, st, _ = cv2.connectedComponentsWithStats(lit, connectivity=8)
+        for j in range(1, nl):
+            if st[j, cv2.CC_STAT_AREA] > 0.004 * sh * sw:
+                core = core | (ll == j)
+    if sub is not None:
         similar &= sub < 0.5
     grown = core.astype(np.uint8)
     kernel = np.ones((3, 3), np.uint8)
-    for _ in range(12):
+    for _ in range(12 if strict else 20):
         nxt = cv2.dilate(grown, kernel) & similar.astype(np.uint8)
         nxt |= grown
         if np.array_equal(nxt, grown):

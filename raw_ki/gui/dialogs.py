@@ -119,6 +119,11 @@ class ExportDialog(QDialog):
         self.web.setToolTip("Zusätzlich eine kleine JPEG-Kopie im Unterordner „Web“")
         self.web.setChecked(opts.web_copy)
         form.addRow("", self.web)
+        self.xmp = QCheckBox("+ XMP für Lightroom neben das RAW schreiben")
+        self.xmp.setToolTip("Schreibt die Einstellungen als <Foto>.xmp – Lightroom/Camera Raw übernehmen "
+                            "Belichtung, Kurve, Klarheit, Dynamik, Freistellung usw.")
+        self.xmp.setChecked(opts.xmp_sidecar)
+        form.addRow("", self.xmp)
         self.min_rating = QComboBox()
         for i, t in enumerate(["alle", "ab ★", "ab ★★", "ab ★★★", "ab ★★★★", "nur ★★★★★"]):
             self.min_rating.addItem(t, i)
@@ -201,6 +206,7 @@ class ExportDialog(QDialog):
         o.quality = self.quality.value()
         o.max_size = int(self.size.currentData())
         o.web_copy = self.web.isChecked()
+        o.xmp_sidecar = self.xmp.isChecked()
         o.min_rating = int(self.min_rating.currentData())
         o.skip_rejected = self.skip_rejected.isChecked()
         o.watermark_text = self.wm_text.text()

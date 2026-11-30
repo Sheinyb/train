@@ -17,6 +17,7 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - KI-Gesichtserkennung (YuNet) und KI-Motiverkennung (IS-Net)
   - Himmelserkennung und Linienanalyse
 - **Empfohlene Korrekturen**: Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Auto-Tonwerte (an Lightroom-Auto angelehnt, aber mit festem Schwarzpunkt und mehr Kontrast – ohne Grauschleier), Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
+- **Stärke-Regler (0–100 %)**: Wie stark die Auto-Optimierung eingreift. Jede Korrektur und die Tonkurve werden anteilig angewendet, auch nachträglich. Der Wert gilt auch für die Stapelverarbeitung (`RawKI-cli --auto --auto-staerke 60`).
 - **Auch für viele Fotos**: Im Rechtsklick-Menü der Galerie, als Option „Neue Fotos automatisch optimieren“ oder per `RawKI-cli --auto`.
 - **Abgestimmt auf echte Fotos**: Die Regeln sind an knapp 300 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt, darunter die frei lizenzierten Beispieldateien von raw.pixls.us (CC0). Ergebnisse daraus:
   - **Belichtung** richtet sich nach dem in der RAW-Datei eingebetteten Kamera-JPEG. Bei der α6700 trifft es die neutrale Lightroom-Entwicklung auf ±0,1 Blenden genau.
@@ -27,7 +28,13 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - **Begradigen** wird nur automatisch angewendet, wenn Waagerechte und Senkrechte übereinstimmen. Schräge Fassaden lösen keine Korrektur aus.
 
 **Bildbearbeitung**
-- **KI-Entrauschen** mit [SCUNet](https://github.com/cszn/SCUNet), einem Netz, das auf echtes Kamerarauschen trainiert ist. Die Stärke ist einstellbar.
+- **KI-Entrauschen** mit [SCUNet](https://github.com/cszn/SCUNet), einem Netz, das auf echtes Kamerarauschen trainiert ist (Bereich *Details*):
+  - **Luminanz** und **Farbe** getrennt: Helligkeitsrauschen (Körnigkeit) und Farbrauschen (bunte Flecken) lassen sich unabhängig einstellen.
+  - **Details**: Holt feine Strukturen wie Haare, Laub und Stoff zurück; flache Flächen wie Himmel bleiben glatt. Gemessen mit künstlichem Sensorrauschen auf einer ISO-100-Aufnahme: +0,3 dB bei ISO-1600-Rauschen (Standard 20 %).
+  - **Himmel/Motiv** (maskenbasiert): Himmel und Hintergrund werden stärker entrauscht, das Motiv schonender.
+  - **RAW-Vorentrauschen** direkt auf den Sensordaten vor dem Demosaicing (Varianzstabilisierung + Wavelets, Rauschmodell aus dem Foto selbst). Ohne KI-Modell bringt es gemessen rund +1 dB und wird dann automatisch leicht zugeschaltet. Vor dem KI-Entrauschen kostete es 0,3–2 dB, deshalb ist es dort ein optionaler Regler.
+  - **Schnelle Vorschau**: Die Gesamtansicht zeigt das Entrauschen als Näherung in unter einer Sekunde. Die KI rechnet nur den sichtbaren Ausschnitt der 100 %-Ansicht, das ganze Foto erst beim Export.
+- **Schärfen** (kantenbetont, schärft kein Rauschen in glatten Flächen) und **Filmkorn**.
 - **KI-Farben & Kontrast** mit [Image-Adaptive 3D-LUT](https://github.com/HuiZeng/Image-Adaptive-3DLUT). Die KI berechnet für jedes Foto einen eigenen Look nach dem Vorbild eines Profi-Retuscheurs.
 - **Automatische Objektivkorrektur** für Verzeichnung, Farbsäume (CA) und Vignettierung:
   1. Sony-Kameras speichern die Korrekturdaten des angesetzten Objektivs in jeder ARW-Datei. RAW KI liest sie aus und funktioniert damit für alle Sony-E-Objektive und praktisch alle Autofokus-Objektive anderer Hersteller (Sigma, Tamron, Samyang, Viltrox, Zeiss …).
@@ -38,6 +45,9 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
 - **KI-Masken für gezielte Anpassungen**:
   - **Motiv**: Das Netz IS-Net erkennt das Hauptobjekt bzw. die Person, die sich dann gezielt aufhellen, schärfen oder in der Sättigung ändern lässt.
   - **Himmel**: Eine Bildanalyse erkennt den Himmel. Er lässt sich abdunkeln, kräftigen oder wärmer/kühler machen.
+    - Die Helligkeit der Szene aus den Aufnahmedaten verhindert, dass Wände in Innenräumen als Himmel gelten. Graublaue Türen und Wände werden ebenfalls abgelehnt.
+    - Angestrahlte Wolken bei Sonnenuntergang werden mit erfasst.
+    - Geprüft an 138 Fotos (α6700, EOS R8): 18 falsche „Himmel“ fallen weg, echte Himmel werden vollständiger erkannt.
   - Die Maske kann zur Kontrolle farbig angezeigt werden.
 - **HDR** aus Belichtungsreihen: Ausrichten mit Subpixel-Genauigkeit und Exposure Fusion.
 - **Panorama** aus überlappenden Fotos, mit automatischem Beschnitt der Ränder.
@@ -46,7 +56,17 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
 - **Galerie** mit Miniaturen, **Sternen** (1–5), **Ablehnen** (X), Filtern, Suche und Sortierung.
 - **Serien erkennen**: Ähnliche Fotos (Serienbilder) werden gruppiert und das schärfste markiert. Auf Wunsch lassen sich die übrigen mit einem Klick ablehnen, und ein Filter zeigt nur das beste Foto je Serie.
 - **Einstellungen pro Foto**: Sie werden automatisch neben dem RAW als `*.rawki.json` gespeichert. Auf schreibgeschützten Karten landen sie im App-Datenordner.
+- **Verlauf und Schnappschüsse** im linken Bedienfeld (wie in Lightroom, **F7**):
+  - Jeder Bearbeitungsschritt erscheint mit Namen im Verlauf, z. B. „Belichtung: +0.50 EV“. Ein Klick springt zu diesem Stand.
+  - Schnappschüsse sind benannte Zwischenstände (**Strg+N**).
+  - Verlauf und Schnappschüsse werden mit dem Foto gespeichert.
+- **Vorher/Nachher** gedrückt halten (**B**), nebeneinander oder **geteilt** mit verschiebbarer Trennlinie (**Y**).
 - **Rückgängig/Wiederholen** in beliebig vielen Schritten.
+- **Austausch mit Lightroom über XMP**:
+  - **Speichern**: *Datei → Einstellungen als XMP speichern* oder als Option beim Export. Lightroom bzw. Camera Raw übernimmt Belichtung, Gradationskurve, Klarheit, Dynamik, Sättigung, Freistellen/Begradigen, Objektivprofil, Rauschreduzierung, Schärfen, Korn und Sterne. In Lightroom dazu *Metadaten → Metadaten aus Datei lesen* wählen.
+  - **Importieren**: *Datei → XMP aus Lightroom importieren* liest dieselben Werte. Kontrast, Lichter, Tiefen, Weiß und Schwarz werden dabei in die Gradationskurve umgerechnet.
+  - Nicht übertragen werden der Weißabgleich in Kelvin (RAW KI arbeitet relativ zum Kamera-Weißabgleich), lokale Korrekturen, HSL und Farbprofile.
+  - Eine vorhandene Lightroom-XMP wird ergänzt statt ersetzt, und das Original bleibt als `.xmp.bak` erhalten. Alle RAW-KI-Werte stehen zusätzlich exakt in der XMP.
 - **Presets**: Natürlich, Kräftig, High-ISO/Nacht, Landschaft, Porträt, Schwarzweiß und eigene. Ein Preset lässt sich als Standard für neue Fotos festlegen.
 - **Stapelverarbeitung**: Einstellungen kopieren und einfügen (wahlweise nur Entrauschen, Look, Weißabgleich, Objektiv oder Zuschnitt), auf mehrere markierte Fotos übertragen und Presets auf eine Auswahl anwenden.
 - **Export in 11 Formaten**, auch mehrere gleichzeitig (siehe Tabelle unten). Dazu kommen ein Text-**Wasserzeichen**, eine optionale Web-Kopie, ein Dateinamen-Schema (`{date}_{name}` …) und ein Filter nach Bewertung. Der Export läuft im Hintergrund weiter, während du bearbeitest.
@@ -99,6 +119,10 @@ Unter **Actions → Build** auf GitHub den neuesten erfolgreichen Lauf öffnen. 
 | **1–5, 0, X** | Sterne, Bewertung entfernen, Ablehnen |
 | **Z** | 100 %-Ansicht (vorher ins Bild klicken, um die Stelle zu wählen) |
 | **B** (halten) | Vorher-Ansicht |
+| **Y** | Vorher/Nachher geteilt |
+| **F7** | Verlauf & Schnappschüsse ein/aus |
+| **Strg+N** | Schnappschuss erstellen |
+| **Strg+Umschalt+X / L** | XMP für Lightroom speichern / importieren |
 | **C / W** | Zuschneiden / Pipette |
 | **Strg+Umschalt+A** | Automatisch begradigen |
 | **Strg+Umschalt+H / P / S** | HDR / Panorama / Serien erkennen |
@@ -110,7 +134,9 @@ Auf dem Mac steht ⌘ statt Strg. Ein Doppelklick auf einen Regler setzt ihn zur
 
 ### Geschwindigkeit
 
-Eine α6700-Aufnahme hat 26 Megapixel. Das KI-Entrauschen dauert mit Grafikkarte je nach GPU etwa 10–60 s pro Foto, nur mit der CPU mehrere Minuten. Wählst du beim Export eine kleinere Größe (z. B. 4000 px), wird *vor* dem Entrauschen verkleinert. Das ist 2–4× schneller. Bei Fotos mit niedrigem ISO lohnt es sich auch, das Entrauschen abzuschalten.
+In der Gesamtansicht wird das Entrauschen nur angenähert, damit sie sofort reagiert. Die KI rechnet in der 100 %-Ansicht nur den sichtbaren Ausschnitt.
+
+Eine α6700-Aufnahme hat 26 Megapixel. Das KI-Entrauschen beim Export dauert mit Grafikkarte je nach GPU etwa 10–60 s pro Foto, nur mit der CPU mehrere Minuten. Wählst du beim Export eine kleinere Größe (z. B. 4000 px), wird *vor* dem Entrauschen verkleinert. Das ist 2–4× schneller. Bei Fotos mit niedrigem ISO lohnt es sich auch, das Entrauschen abzuschalten.
 
 ### Kommandozeile
 
@@ -118,6 +144,7 @@ Eine α6700-Aufnahme hat 26 Megapixel. Das KI-Entrauschen dauert mit Grafikkarte
 RawKI-cli.exe D:\Fotos\Urlaub -o D:\Fotos\JPG --max-size 4000 -p "Landschaft"
 RawKI-cli.exe D:\Fotos -r --min-rating 3 -f JPG,HEIC,TIFF16 --name "{date}_{name}" --watermark "© Max"
 RawKI-cli.exe D:\Fotos\Neu --auto -o D:\Fotos\JPG      (Szene erkennen und automatisch optimieren)
+RawKI-cli.exe D:\Fotos\Neu --auto --auto-staerke 60 --denoise --details 30 --korn 10 --xmp
 RawKI-cli.exe --list-formats
 RawKI-cli.exe --help
 ```
@@ -153,7 +180,11 @@ raw_ki/series.py       Serienerkennung und Schärfebewertung
 raw_ki/autoopt.py      Szenenerkennung und Ein-Klick-Optimierung
 raw_ki/export_formats.py  Exportformate mit Qualitätsinfos, Wasserzeichen
 raw_ki/geometry.py     Verzeichnung, CA, Begradigen, Zuschnitt in einem Schritt
-raw_ki/denoise.py      KI-Entrauschen in Kacheln (ONNX Runtime, GPU mit CPU-Fallback)
+raw_ki/denoise.py      KI-Entrauschen in Kacheln (ONNX Runtime, GPU mit CPU-Fallback), Luminanz/Farbe,
+                       Details, Maskengewichtung, Schärfen, Korn, schnelle Vorschau-Näherung
+raw_ki/rawdenoise.py   Vorentrauschen der Bayer-Sensordaten vor dem Demosaicing
+raw_ki/history.py      Verlauf und Schnappschüsse
+raw_ki/xmp.py          XMP-Austausch mit Lightroom/Camera Raw
 raw_ki/enhance.py      KI-3D-LUT, Klarheit, Dynamik
 raw_ki/pipeline.py     Gesamter Ablauf und Export
 raw_ki/settings.py     Einstellungen pro Foto, Presets, Sidecar-Dateien

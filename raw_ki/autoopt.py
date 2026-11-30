@@ -189,13 +189,42 @@ class Analysis:
             parts.append(f"ISO {f['iso']}")
         return " · ".join(parts)
 
-    def apply(self, base: Settings) -> Settings:
+    def apply(self, base: Settings, amount: float = 1.0) -> Settings:
+        """Settings with the enabled recommendations; ``amount`` (0..1) scales
+        every numeric change and the tone curve towards ``base``."""
+        amount = float(min(max(amount, 0.0), 1.0))
         s = base.copy()
         for r in self.recommendations:
             if r.enabled:
                 for k, v in r.changes.items():
-                    setattr(s, k, v)
+                    setattr(s, k, scaled_change(k, getattr(base, k, None), v, amount))
         return Settings.from_dict(s.to_dict())   # validate / clamp
+
+
+def _curve_y(curve, x: float) -> float:
+    if not curve:
+        return x
+    xs = [p[0] for p in curve]
+    ys = [p[1] for p in curve]
+    return float(np.interp(x, xs, ys))
+
+
+def scaled_change(key: str, old, new, amount: float):
+    """``old`` moved by ``amount`` towards ``new`` (0 = unchanged, 1 = ``new``)."""
+    if amount >= 0.999:
+        return new
+    if amount <= 0.001:
+        return old
+    if key == "curve":
+        if not new:
+            return old if amount < 0.5 else new
+        pts = tuple((float(x), _curve_y(old, x) + (float(y) - _curve_y(old, x)) * amount) for x, y in new)
+        return None if all(abs(y - x) < 1e-4 for x, y in pts) else pts
+    if isinstance(new, bool) or isinstance(old, bool):
+        return new if amount >= 0.5 else old
+    if isinstance(new, float) and isinstance(old, (int, float)):
+        return float(old) + (new - float(old)) * amount
+    return new if amount >= 0.5 else old
 
 
 # --------------------------------------------------------------------------

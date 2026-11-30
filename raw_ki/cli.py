@@ -72,6 +72,10 @@ def exclusive():
         f.close()
 
 
+SLIDER_KEYS = ("denoise_strength", "denoise_color", "denoise_detail", "denoise_masked", "raw_denoise",
+               "sharpen", "grain")
+
+
 def main(argv: list[str] | None = None) -> int:
     setup_logging()
     presets = PresetStore()
@@ -86,9 +90,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--auto", action="store_true",
                     help="Fotos ohne eigene Einstellungen automatisch optimieren (Szene erkennen, empfohlene "
                          "Korrekturen anwenden)")
+    ap.add_argument("--auto-staerke", type=float, default=100.0, metavar="PROZENT",
+                    help="Stärke der Auto-Optimierung 0–100 %% (Standard 100)")
     ap.add_argument("--denoise", action="store_true",
                     help="KI-Entrauschen einschalten (Stärke nach gemessenem Rauschen)")
     ap.add_argument("--no-denoise", action="store_true", help="nicht entrauschen (auch wenn in der App eingestellt)")
+    for opt, key, text in (("--luminanz", "denoise_strength", "Entrauschen Helligkeitsrauschen"),
+                           ("--farbrauschen", "denoise_color", "Entrauschen Farbrauschen"),
+                           ("--details", "denoise_detail", "Details nach dem Entrauschen erhalten"),
+                           ("--maskiert", "denoise_masked", "Himmel/Hintergrund stärker entrauschen als das Motiv"),
+                           ("--raw-entrauschen", "raw_denoise", "Vorentrauschen der Sensordaten vor dem Demosaicing"),
+                           ("--schaerfen", "sharpen", "Nachschärfen"), ("--korn", "grain", "Filmkorn")):
+        ap.add_argument(opt, type=float, default=None, metavar="PROZENT", dest=key, help=f"{text} 0–100 %%")
+    ap.add_argument("--xmp", action="store_true",
+                    help="zusätzlich eine Lightroom-kompatible XMP-Datei neben jedes Foto schreiben")
     ap.add_argument("--no-lens", action="store_true", help="keine Objektivkorrektur")
     ap.add_argument("-f", "--format", default="JPG",
                     help="Format(e), mit Komma getrennt: " + ", ".join(FORMATS) + " (z. B. JPG,TIFF16)")
@@ -151,7 +166,7 @@ def _run(a, presets: PresetStore) -> int:
             s = state.settings
             if a.auto and (not state.edited or a.ignore_sidecar):
                 try:
-                    s, analysis = proc.auto_settings(f, s)
+                    s, analysis = proc.auto_settings(f, s, a.auto_staerke / 100.0)
                     print(f"[{i}/{len(files)}] {f.name}: erkannt {analysis.summary()}")
                 except Exception as e:
                     print(f"[{i}/{len(files)}] {f.name}: Auto-Optimierung fehlgeschlagen ({e})", file=sys.stderr)
@@ -164,6 +179,10 @@ def _run(a, presets: PresetStore) -> int:
                     s.denoise = True
             if a.no_denoise:
                 s.denoise = False
+            for key in SLIDER_KEYS:
+                v = getattr(a, key, None)
+                if v is not None:
+                    setattr(s, key, min(max(v / 100.0, 0.0), 1.0))
             if a.no_lens:
                 s.lens_enabled = False
             if state.rating < 0 or (a.min_rating and state.rating < a.min_rating):
@@ -181,6 +200,10 @@ def _run(a, presets: PresetStore) -> int:
             try:
                 out = proc.export_file(f, s, opts, i, status, rating=state.rating)
                 state.exported = str(out[0])
+                if a.xmp:
+                    from .xmp import write_xmp
+
+                    write_xmp(f, s, state.rating)
                 sidecars.save(f, state)
                 done += 1
                 print(f"\r[{i}/{len(files)}] {f.name} -> {out[0]}  ({time.time() - t0:.1f} s)".ljust(100))

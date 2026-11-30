@@ -1,7 +1,7 @@
 # Übergabe: RAW KI – Weiterarbeit in einer lokalen Sitzung
 
 ## Projekt
-Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.3.0).
+Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.4.0).
 Desktop-App für **Windows und macOS** (eine Codebasis, Python 3.12 + PySide6), die Sony-Alpha-RAWs
 (Ziel: α6700, `.ARW`) mit lokaler KI entrauscht, automatisch verbessert und exportiert.
 Ausführliche Doku: `README.md`.
@@ -66,9 +66,7 @@ Ausführliche Doku: `README.md`.
   mit Kamera-JPEG als Bezug darf die Belichtung kleine ausgefressene Lichter (Sonne, Lampen) hinnehmen
   (+1,5 statt +0,5 EV über dem Spielraum) – Gegenlicht-Sonnenfoto −1,7 → −0,9 EV zum Kamera-JPEG;
   Tonkurve verschiebt keinen Tonwert um mehr als 0,2. Lightroom-Abweichung unverändert (6,0 / 6,8).
-- **Bekannt, nicht geändert**: Himmelsmaske hält eine helle blaugrüne Wand bei Tageslicht für Himmel und erfasst
-  orange Sonnenuntergangswolken kaum; zwei Verschärfungen haben auf den α6700-Fotos echte (dunstige) Himmel
-  verloren und wurden verworfen. YuNet erkennt Hundegesichter gelegentlich als Gesicht.
+- **Bekannt**: YuNet erkennt Hundegesichter gelegentlich als Gesicht. (Himmelsmaske: in 3.4.0 verbessert, s. u.)
 
 ## Canon EOS R8 / Canon- und Sigma-Objektive – erledigt
 - **RAW**: CR3/CR2 entwickelt LibRaw (rawpy ≥ 0.28 = LibRaw 0.22, kennt EOS R8 samt Farbmatrix).
@@ -98,6 +96,50 @@ Ausführliche Doku: `README.md`.
 - **Weniger Schleier**: Auto-Tonkurve gedämpft (`AUTOTONE_SHADOWS` 0,4, `AUTOTONE_HIGHLIGHTS` 0,7, Schwarzpunkt fest,
   `AUTOTONE_CONTRAST` 0,2). Gegen Kamera-JPEGs: Kontrast −3,2 → −0,8 L*, Schwarzpunkt +2,1 → −0,6 L*;
   Lightroom-Abweichung 5,96 → 7,29 ΔE (unbearbeitet 7,43, alte Ein-Klick-Version 9,7).
+
+## Version 3.4.0 – Vorschläge aus der 3.3.0-Rückmeldung umgesetzt
+- **Entrauschen** (`raw_ki/denoise.py`, `pipeline.denoise_finish`), neue Felder in `Settings`
+  (`denoise_color`, `denoise_detail`, `denoise_masked`, `raw_denoise`, `sharpen`, `grain`):
+  - Luminanz/Farbe getrennt (Mischung in Y/Chroma).
+  - „Details“ gibt in strukturierten Bereichen (Kantenmaske über dem Rauschniveau) Original zurück.
+  - Maskenbasiert: Himmel/Hintergrund stärker, Motiv schwächer (`mask_weight`).
+  - Kantenbetontes Schärfen, Filmkorn (auflösungsabhängig, in der Vorschau feiner).
+- **Messung mit synthetischem Sensorrauschen** (Poisson-Gauss im RAW, Parameter an echten α6700-ISO-6400-RAWs
+  gemessen, auf eine ISO-100-ARW gelegt, PSNR gegen das saubere Bild; Skripte nicht im Repo):
+  - SCUNet allein: 39,9 dB (ISO-6400-Niveau) bzw. 41,3 dB (ISO 1600).
+  - „Details“ 20–50 %: +0,1 bis +0,3 dB.
+  - RAW-Vorentrauschen vor SCUNet: −0,3 bis −2 dB, mit klassischem Entrauscher +1 dB.
+  - Daher `Processor.raw_denoise_for`: automatisch nur ohne KI-Modell, sonst optionaler Regler.
+  - LibRaw `noise_thr` stürzt in rawpy 0.28 ab (Segfault), deshalb eigene Umsetzung `raw_ki/rawdenoise.py`:
+    GAT + à-trous-Wavelets je Bayer-Ebene, Rauschmodell aus dem Foto.
+- **Vorschau**: Gesamtansicht mit schneller NLM-Näherung (`preview_approx`, ≈ 0,4 s), KI nur im
+  100-%-Ausschnitt und beim Export. SCUNet braucht hier auf der CPU ≈ 25 s je 512² px.
+- **Auto-Stärke** 0–100 % (`Analysis.apply(base, amount)`, `autoopt.scaled_change`): Zahlen werden interpoliert,
+  die Kurve wird zur Ausgangskurve gemischt, Schalter wechseln ab 50 %. GUI-Regler unter „Automatik“
+  (gespeichert in QSettings `auto_amount`), CLI `--auto-staerke`.
+- **Himmelserkennung** (`masks.sky_mask(img, subject, ev)`):
+  - Szenenhelligkeit aus EXIF (`masks.scene_ev`): unter EV 7,5 kein Himmel, unter EV 9,5 nur blaue Bereiche.
+  - Matte blaugraue Flächen ohne Kontakt zum oberen Rand werden abgelehnt (Tür r8_2968, Wand 7353).
+  - Große helle Flächen zählen auch ohne oberen Rand (Fisheye-Ecken).
+  - Angestrahlte Sonnenuntergangswolken werden zum Himmel hinzugenommen.
+  - Geprüft an 138 gecachten Fotos per Kontaktbogen: 18 Fehlerkennungen weg (Innenwände, Tür, Wände bei Tageslicht).
+  - Gewonnen: Sonnenuntergang dpr_4971 (8 → 24 %), r8_7144 (14 → 46 %), überstrahlte Himmel DSC00248/249.
+  - Verloren: Abendhimmel r8_0581 (EV 8,6) und ein kleiner Himmelsrest r8_8186.
+  - Ein-Klick-Ergebnisse: 18 von 74 Sony-Dateien geändert, u. a. Innenräume nicht mehr „Gegenlicht/Landschaft“
+    (DSC00872: Motiv +1,25 EV entfällt), dpr_4971 jetzt „Sonnenuntergang“.
+  - Noch falsch: weiße Hauswand im unscharfen Hintergrund (r8_4813), Wand hinter Tisch (r8_6687).
+- **Verlauf/Schnappschüsse** (`raw_ki/history.py`, linkes Bedienfeld, F7): Undo/Redo laufen über `History`.
+  Beschriftungen kommen aus `describe_change`. Verlauf (max. 100 Schritte) und Schnappschüsse stehen im Sidecar
+  (`history`, `snapshots`). Geteilte Vorher/Nachher-Ansicht: `ImageView.set_split`, Taste Y.
+- **XMP** (`raw_ki/xmp.py`):
+  - `write_xmp`/`read_xmp`; crs-Werte für Lightroom, dazu alle eigenen Werte exakt im Namensraum `rawki`.
+  - Vorhandene Lightroom-XMP wird zusammengeführt (Sicherung `.xmp.bak`).
+  - Import rechnet Kontrast/Lichter/Tiefen/Weiß/Schwarz in eine Kurve um; Kelvin-Weißabgleich wird nicht übertragen.
+  - Erreichbar über das Menü Datei, die Export-Option `xmp_sidecar` und CLI `--xmp`.
+  - **Nicht mit echtem Lightroom geprüft** – nur mit selbst gebauten Lightroom-artigen XMPs.
+  - Offen: Vorzeichen von CropAngle und die Zuordnung der Lightroom-Regler (Klarheit ↔ lokaler Kontrast,
+    Schärfen 40 = 0 %) an einer echten Lightroom-XMP nachjustieren.
+- **Nicht umgesetzt** (bewusst): automatische Releases per Workflow.
 
 ## Ursprüngliche Aufgabe (siehe oben, erledigt)
 Die Auto-Optimierung mit **eigenen α6700-RAWs** im lokalen Ordner `RAW Testbilder` feinjustieren.
