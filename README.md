@@ -1,6 +1,6 @@
-# RAW KI – Sony-Alpha-RAWs mit lokaler KI entrauschen und verbessern
+# RAW KI – Sony- und Canon-RAWs mit lokaler KI entrauschen und verbessern
 
-Programm für **Windows und macOS** für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`). Alles läuft lokal auf dem Rechner, es wird kein Foto hochgeladen. Die KI nutzt die Grafikkarte: unter Windows über DirectML (NVIDIA, AMD, Intel), auf dem Mac über CoreML (GPU und Neural Engine).
+Programm für **Windows und macOS** für RAW-Fotos, z. B. von der **Sony α6700** (`.ARW`) und der **Canon EOS R8** (`.CR3`, ebenso andere Canon-Kameras mit CR3/CR2). Alles läuft lokal auf dem Rechner, es wird kein Foto hochgeladen. Die KI nutzt die Grafikkarte: unter Windows über DirectML (NVIDIA, AMD, Intel), auf dem Mac über CoreML (GPU und Neural Engine).
 
 Auf dem Mac sieht RAW KI wie ein natives Programm aus: macOS-Bedienelemente, automatisch Hell/Dunkel und System-Akzentfarbe, Menüleiste oben, ⌘-Kurzbefehle, „Öffnen mit …“ im Finder. Unter Windows gibt es ein eigenes dunkles oder helles Design.
 
@@ -30,7 +30,7 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
 - **KI-Farben & Kontrast** mit [Image-Adaptive 3D-LUT](https://github.com/HuiZeng/Image-Adaptive-3DLUT). Die KI berechnet für jedes Foto einen eigenen Look nach dem Vorbild eines Profi-Retuscheurs.
 - **Automatische Objektivkorrektur** für Verzeichnung, Farbsäume (CA) und Vignettierung:
   1. Sony-Kameras speichern die Korrekturdaten des angesetzten Objektivs in jeder ARW-Datei. RAW KI liest sie aus und funktioniert damit für alle Sony-E-Objektive und praktisch alle Autofokus-Objektive anderer Hersteller (Sigma, Tamron, Samyang, Viltrox, Zeiss …).
-  2. Fehlen diese Daten, sucht RAW KI das Objektiv in der lensfun-Datenbank (145 E-Mount-Objektive).
+  2. Fehlen diese Daten (z. B. bei Canon), sucht RAW KI das Objektiv in der lensfun-Datenbank (rund 450 Objektive): Canon RF/RF-S, EF/EF-S (auch am Adapter EF-EOS R) und EF-M, Sigma für Canon EF/RF (Art, Contemporary, Sports; spiegellose DG DN/DC DN mit den gleichen Optiken wie an L-/E-Mount), dazu Sony E. Gesucht wird nur unter Objektiven, die an die Kamera passen; Versionen mit anderer Optik (z. B. Sigma DG DN statt DG HSM, EF vs. RF, II/III, STM) werden nicht verwechselt.
 - **Weißabgleich** über Temperatur und Tönung oder per **Pipette**, dazu **Belichtung**, **Klarheit**, **Dynamik** und **Sättigung** (bis Schwarzweiß).
 - **Drehen** in 90°-Schritten, **Begradigen** (auch **automatisch** anhand von Horizont und Kanten) und **Zuschneiden** mit Seitenverhältnissen und Drittel-Raster.
 - **Gradationskurve** mit frei setzbaren Punkten über dem Histogramm.
@@ -142,8 +142,8 @@ Tests: `python -m pytest`. Mit `RAW_KI_TEST_ARW=pfad/zu/foto.ARW` läuft zusätz
 
 ```
 raw_ki/raw_io.py       RAW lesen (rawpy/LibRaw), Miniaturen, JPG/TIFF schreiben (atomar)
-raw_ki/metadata.py     EXIF + eingebettete Sony-Objektivkorrektur lesen
-raw_ki/lens.py         Objektivprofile (Sony eingebettet, lensfun)
+raw_ki/metadata.py     EXIF (auch Canon CR3) + eingebettete Sony-Objektivkorrektur lesen
+raw_ki/lens.py         Objektivprofile (Sony eingebettet, lensfun inkl. Canon/Sigma), Bajonett-Zuordnung
 raw_ki/masks.py        KI-Motivmaske (IS-Net), Himmelsmaske, lokale Anpassungen
 raw_ki/autostraighten.py  Horizont-/Kantenerkennung
 raw_ki/merge.py        HDR (Exposure Fusion) und Panorama

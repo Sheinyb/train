@@ -46,7 +46,8 @@ if sys.platform == "darwin":
         "CFBundleTypeName": "Kamera-RAW / Foto",
         "CFBundleTypeRole": "Editor",
         "LSHandlerRank": "Alternate",
-        "LSItemContentTypes": ["com.sony.arw-raw-image", "com.sony.raw-image", "com.adobe.raw-image",
+        "LSItemContentTypes": ["com.sony.arw-raw-image", "com.sony.raw-image", "com.canon.cr3-raw-image",
+                               "com.canon.cr2-raw-image", "com.adobe.raw-image",
                                "public.camera-raw-image", "public.jpeg", "public.tiff", "public.png",
                                "public.heic", "public.avif", "org.webmproject.webp", "public.jpeg-xl"],
     }, {

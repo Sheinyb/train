@@ -9,7 +9,9 @@ Two sources, tried in this order:
    Zeiss …) automatically, without any database.  Interpretation follows
    darktable's implementation (src/iop/lens.cc).
 2. **lensfun database** (bundled, CC BY-SA 3.0) for files without embedded
-   data, matched by the lens name in the EXIF data.
+   data (e.g. Canon CR2/CR3), matched by the lens name in the EXIF data and
+   restricted to lenses that fit the camera's mount (with the usual adapters:
+   EF/EF-S on RF and EF-M bodies, EF via MC-11 on Sony E).
 
 All corrections are expressed as functions of the radius so that the same
 profile works for a preview, a 100 % crop and the full image.
@@ -219,10 +221,36 @@ def _interp_vignetting(entries, focal, aperture):
 # --------------------------------------------------------------------------
 # lensfun database
 # --------------------------------------------------------------------------
+# Mounts a camera mount accepts (lensfun mount names), incl. common adapters.
+MOUNT_FITS = {
+    "Sony E": {"Sony E", "Canon EF"},                          # Sigma MC-11 / Metabones
+    "Canon RF": {"Canon RF", "Canon EF", "Canon EF-S"},         # EF-EOS R adapter
+    "Canon EF-M": {"Canon EF-M", "Canon EF", "Canon EF-S"},     # EF-EOS M adapter
+    "Canon EF": {"Canon EF"},
+    "Canon EF-S": {"Canon EF", "Canon EF-S"},
+}
+SUPPORTED_MOUNTS = set().union(*MOUNT_FITS.values()) | {"Canon RF-S"}
+# Third-party mirrorless lenses (Sigma DG DN / DC DN …) share the optics across
+# these mounts; a profile measured on L or E mount is valid for the RF version.
+MIRRORLESS = {"Sony E", "Canon RF", "Canon EF-M", "Leica L", "Nikon Z", "Fujifilm X"}
+
+
+def _mount_ok(lens_mounts, camera_mount: str | None, third_party: bool = False) -> bool:
+    mounts = {m.strip() for m in lens_mounts}
+    if camera_mount is None:
+        return bool(mounts & (SUPPORTED_MOUNTS | MIRRORLESS))
+    fits = MOUNT_FITS.get(camera_mount, {camera_mount})
+    if mounts & fits:
+        return True
+    return third_party and camera_mount in MIRRORLESS and bool(mounts & MIRRORLESS)
+
+
 @functools.lru_cache(maxsize=1)
 def lensfun_db() -> tuple[list[LensfunLens], dict[str, float]]:
     lenses: list[LensfunLens] = []
     cameras: dict[str, float] = {}
+    mounts = _CAMERA_MOUNTS
+    mounts.clear()
     folder = resource_dir() / "raw_ki" / "data" / "lensfun"
     if not folder.is_dir():
         folder = Path(__file__).resolve().parent / "data" / "lensfun"
@@ -238,16 +266,43 @@ def lensfun_db() -> tuple[list[LensfunLens], dict[str, float]]:
                 cameras[model.upper()] = float(cam.findtext("cropfactor") or 0)
             except ValueError:
                 pass
+            if cam.findtext("mount"):
+                mounts[model.upper()] = cam.findtext("mount").strip()
         for le in root.findall("lens"):
             try:
                 lens = _parse_lens(le)
             except Exception as e:  # pragma: no cover - defensive
                 log.debug("Objektiv übersprungen: %s", e)
                 continue
-            if lens and any(m.lower().startswith("sony e") for m in lens.mounts):
+            if lens and _mount_ok(lens.mounts, None):
                 lenses.append(lens)
-    log.info("lensfun: %d E-Mount-Objektive geladen", len(lenses))
+    log.info("lensfun: %d Objektive (Sony E, Canon RF/EF/EF-S/EF-M) geladen", len(lenses))
     return lenses, cameras
+
+
+_CAMERA_MOUNTS: dict[str, str] = {}
+
+
+def camera_mount(info: PhotoInfo | None) -> str | None:
+    """lensfun mount name of the camera body (None = unknown: no filter)."""
+    if info is None:
+        return None
+    lensfun_db()
+    model = info.model.upper().strip()
+    if model in _CAMERA_MOUNTS:
+        return _CAMERA_MOUNTS[model]
+    make = info.make.lower()
+    if model.startswith(("ILCE-", "ILME-", "NEX-", "ZV-E")):
+        return "Sony E"
+    if "canon" in make or model.startswith("CANON"):
+        if re.search(r"EOS R\d*\b|EOS R\d+ ?MARK|EOS RP\b|EOS R$", model):
+            return "Canon RF"
+        if re.search(r"EOS M\d*\b", model):
+            return "Canon EF-M"
+        if re.search(r"EOS[- ](\d{3,4}D|\d{2}D|REBEL|KISS)", model):
+            return "Canon EF-S"
+        return "Canon EF"
+    return None
 
 
 def _parse_lens(le) -> LensfunLens | None:
@@ -276,20 +331,32 @@ def _parse_lens(le) -> LensfunLens | None:
     return lens
 
 
-_MAKERS = {"sony", "sigma", "tamron", "samyang", "rokinon", "zeiss", "carl", "tokina", "viltrox", "lens"}
+_MAKERS = {"sony", "sigma", "tamron", "samyang", "rokinon", "zeiss", "carl", "tokina", "viltrox", "lens", "canon"}
+# Sigma product lines: EXIF says "| Art 017", lensfun "| A"
+_SYNONYMS = {"art": "a", "contemporary": "c", "sports": "s"}
+# Tokens that mark a different optical design: Sigma DN (mirrorless) / DC
+# (APS-C) / DG, lens generations, Canon STM versions, Sigma product lines,
+# Canon systems RF / EF / -S / -M.
+_CRITICAL = {"dn", "dc", "dg", "ii", "iii", "iv", "stm", "a", "c", "s", "rf", "ef", "m"}
 
 
 def _tokens(name: str) -> tuple[str, str, set[str]]:
     s = name.lower().replace("f/", "f").replace("ƒ", "f")
     s = re.sub(r"\(.*?\)", " ", s)  # "(SEL35F14GM)" etc.
+    s = re.sub(r"\b(?:mk|mark)\s*(iv|iii|ii)\b", r" \1", s)       # lensfun "MkII" = EXIF "II"
+    s = re.sub(r"\b(?:i|ii)/(?:ii|iii)\b", " ", s)                  # "OSS I/II": profile fits both
+    s = re.sub(r"\b(rf|ef)-?s(?=\d|\s)", r"\1-s ", s)            # "RF-S18-150mm" -> "rf-s 18-150mm"
+    s = re.sub(r"\b(rf|ef|ef-m|ef-s)(?=\d)", r"\1 ", s)            # "EF24-70mm" -> "ef 24-70mm"
+    s = re.sub(r"\|\s*(art|contemporary|sports|[acs])\s+\d{3}\b", r"| \1", s)   # Sigma "| Art 017"
     focal = re.search(r"(\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)\s*mm", s)
     aperture = re.search(r"\bf\s*(\d+(?:\.\d+)?)", s)
     words = set(re.findall(r"[a-z]+|\d+", re.sub(r"\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?\s*mm|\bf\s*\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?", " ", s)))
+    words = {_SYNONYMS.get(w, w) for w in words}
     return (focal.group(1) if focal else "", aperture.group(1).rstrip("0").rstrip(".") if aperture else "",
             words - _MAKERS)
 
 
-def find_lensfun(lens_name: str) -> LensfunLens | None:
+def find_lensfun(lens_name: str, mount: str | None = None) -> LensfunLens | None:
     if not lens_name:
         return None
     lenses, _ = lensfun_db()
@@ -298,8 +365,13 @@ def find_lensfun(lens_name: str) -> LensfunLens | None:
         return None
     best, best_score = None, 0.0
     for lens in lenses:
+        if mount is not None and not _mount_ok(lens.mounts, mount,
+                                               third_party=lens.maker.lower() not in ("canon", "sony")):
+            continue
         lf, la, lw = _tokens(lens.model)
         if lf != f or (a and la and la != a):
+            continue
+        if (words ^ lw) & _CRITICAL:      # different optics with the same focal length
             continue
         union = words | lw
         score = (len(words & lw) / len(union) if union else 1.0) + (0.5 if a and la == a else 0)
@@ -316,7 +388,12 @@ def camera_crop(info: PhotoInfo) -> float:
     c = cams.get(info.model.upper())
     if c:
         return c
-    full_frame = re.match(r"^(ILCE-[179]|ZV-E1$|ILME-FX[23]$)", info.model.upper().strip())
+    model = info.model.upper().strip()
+    if "CANON" in info.make.upper() or model.startswith("CANON"):
+        # APS-C bodies: EOS R7/R10/R50/R100, EOS M, xxD/xxxD/xxxxD, Rebel/Kiss
+        aps_c = re.search(r"EOS (R(7|10|50|100)\b|M\d*\b|\d{2,4}D\b|REBEL|KISS)", model)
+        return 1.6 if aps_c else 1.0
+    full_frame = re.match(r"^(ILCE-[179]|ZV-E1$|ILME-FX[23]$)", model)
     return 1.0 if full_frame else 1.534
 
 
@@ -330,7 +407,7 @@ def find_correction(info: PhotoInfo | None) -> LensCorrection | None:
         except Exception as e:
             log.warning("Eingebettetes Objektivprofil unbrauchbar: %s", e)
     try:
-        lens = find_lensfun(info.lens)
+        lens = find_lensfun(info.lens, camera_mount(info))
     except Exception as e:  # pragma: no cover - defensive
         log.warning("lensfun-Suche fehlgeschlagen: %s", e)
         lens = None

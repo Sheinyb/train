@@ -1,8 +1,11 @@
-"""Minimal, defensive TIFF/EXIF reader for camera RAW files (Sony ARW etc.).
+"""Minimal, defensive TIFF/EXIF reader for camera RAW files (Sony ARW,
+Canon CR2/CR3 etc.).
 
 Reads what the app needs without external tools: camera, lens, exposure
 data and Sony's embedded lens-correction tables (SubIFD tags 0x7032,
 0x7035, 0x7037 – the same data the camera uses for its own JPEGs).
+Canon CR3 is no TIFF but an ISO media container; its EXIF lives in
+TIFF-formatted boxes CMT1 (IFD0) and CMT2 (EXIF IFD) inside ``moov``.
 Every error is swallowed: missing metadata must never break processing.
 """
 from __future__ import annotations
@@ -135,11 +138,45 @@ def _first(v, default=None):
     return v if v is not None else default
 
 
+def _cr3_boxes(data: bytes) -> dict[str, bytes]:
+    """TIFF payloads of the CMT1..CMT4 boxes of a Canon CR3 file."""
+    out = {}
+    for name in (b"CMT1", b"CMT2", b"CMT3", b"CMT4"):
+        i = data.find(name, 0, 1 << 20)
+        if i < 4:
+            continue
+        (size,) = struct.unpack(">I", data[i - 4:i])
+        if 8 < size < len(data) - i + 4:
+            out[name.decode()] = data[i + 4:i - 4 + size]
+    return out
+
+
+def _read_info_cr3(data: bytes, info: PhotoInfo) -> PhotoInfo:
+    boxes = _cr3_boxes(data)
+    if "CMT1" in boxes:
+        t = _Tiff(boxes["CMT1"])
+        ifd0, _ = t.ifd(t.first)
+        info.make = str(ifd0.get(TAG_MAKE, "") or "")
+        info.model = str(ifd0.get(TAG_MODEL, "") or "")
+        info.orientation = int(_first(ifd0.get(TAG_ORIENTATION), 1) or 1)
+    if "CMT2" in boxes:
+        t = _Tiff(boxes["CMT2"])
+        exif, _ = t.ifd(t.first)
+        _fill_exif(info, exif)
+    return info
+
+
 def read_info(path: str | Path) -> PhotoInfo:
     info = PhotoInfo()
     try:
         with open(path, "rb") as f:
             data = f.read(MAX_FILE_READ)
+        if data[4:8] == b"ftyp" and data[8:12] == b"crx ":
+            try:
+                return _read_info_cr3(data, info)
+            except Exception as e:
+                log.warning("CR3-Metadaten von %s unvollständig: %s", path, e)
+                return info
         t = _Tiff(data)
     except Exception:
         return _read_info_pillow(path, info)

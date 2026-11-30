@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     presets = PresetStore()
     o = ExportOptions()
     ap = argparse.ArgumentParser(prog="RawKI-cli", description="RAW-Fotos mit lokaler KI entrauschen und verbessern.")
-    ap.add_argument("inputs", nargs="*", help="RAW-Dateien (.ARW) oder Ordner")
+    ap.add_argument("inputs", nargs="*", help="RAW-Dateien (.ARW, .CR3 …) oder Ordner")
     ap.add_argument("-o", "--output", default="", help="Ausgabeordner (Standard: Unterordner 'KI_JPG')")
     ap.add_argument("-r", "--recursive", action="store_true", help="Unterordner einbeziehen")
     ap.add_argument("-p", "--preset", default="Ausgewogen (Standard)",

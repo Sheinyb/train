@@ -1,6 +1,6 @@
 # Windows: ONNX Runtime mit DirectML (läuft auf jeder DirectX-12-Grafikkarte: NVIDIA, AMD, Intel)
 numpy>=1.26
-rawpy>=0.21
+rawpy>=0.28   # LibRaw 0.22: Canon EOS R8 und andere neue Kameras
 opencv-python-headless>=4.9
 pillow>=10.0
 onnxruntime-directml>=1.17

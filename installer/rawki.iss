@@ -53,6 +53,18 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dng\shell\RawKI\com
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dng\shell\RawKIExport"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Mit RAW KI als JPG exportieren"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dng\shell\RawKIExport"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RawKI.exe"; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dng\shell\RawKIExport\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RawKI-cli.exe"" --pause ""%1"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr3\shell\RawKI"; ValueType: string; ValueName: "MUIVerb"; ValueData: "In RAW KI öffnen"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr3\shell\RawKI"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RawKI.exe"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr3\shell\RawKI\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RawKI.exe"" ""%1"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr3\shell\RawKIExport"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Mit RAW KI als JPG exportieren"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr3\shell\RawKIExport"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RawKI.exe"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr3\shell\RawKIExport\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RawKI-cli.exe"" --pause ""%1"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr2\shell\RawKI"; ValueType: string; ValueName: "MUIVerb"; ValueData: "In RAW KI öffnen"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr2\shell\RawKI"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RawKI.exe"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr2\shell\RawKI\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RawKI.exe"" ""%1"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr2\shell\RawKIExport"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Mit RAW KI als JPG exportieren"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr2\shell\RawKIExport"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RawKI.exe"; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.cr2\shell\RawKIExport\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RawKI-cli.exe"" --pause ""%1"""; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\RawKI"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Ordner in RAW KI öffnen"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\RawKI"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RawKI.exe"; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\RawKI\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RawKI.exe"" ""%1"""; Tasks: contextmenu

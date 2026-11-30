@@ -718,7 +718,7 @@ class MainWindow(QMainWindow):
         exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_EXTENSIONS))
         raw = " ".join(f"*{e}" for e in sorted(RAW_EXTENSIONS))
         paths, _ = QFileDialog.getOpenFileNames(self, "Fotos öffnen", self.qs.value("last_dir", ""),
-                                                f"Sony RAW (*.arw);;Alle RAW-Formate ({raw});;"
+                                                f"Sony RAW (*.arw);;Canon RAW (*.cr3 *.cr2);;Alle RAW-Formate ({raw});;"
                                                 f"Alle unterstützten ({exts});;Alle Dateien (*)")
         if paths:
             self.qs.setValue("last_dir", str(Path(paths[0]).parent))
@@ -1718,7 +1718,7 @@ class MainWindow(QMainWindow):
             "<p>RAW-Fotos mit lokaler KI entrauschen und verbessern.</p>"
             f"<p>{self.processor.model_status()}</p>"
             "<p>KI-Modelle: SCUNet (Zhang et al.), Image-Adaptive 3D-LUT (Zeng et al.), Apache 2.0.<br>"
-            "Objektivprofile: eingebettete Sony-Daten bzw. lensfun-Datenbank (CC BY-SA 3.0).</p>"
+            "Objektivprofile: eingebettete Sony-Daten bzw. lensfun-Datenbank (CC BY-SA 3.0), u. a. Canon RF/EF/EF-S/EF-M und Sigma.</p>"
             f"<p>Protokoll: {log_file()}</p>"))
 
     def closeEvent(self, e):

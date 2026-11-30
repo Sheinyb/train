@@ -1,6 +1,6 @@
 # macOS (Apple Silicon/Intel): ONNX Runtime enthält den CoreML-Provider (GPU/Neural Engine)
 numpy>=1.26
-rawpy>=0.21
+rawpy>=0.28   # LibRaw 0.22: Canon EOS R8 und andere neue Kameras
 opencv-python-headless>=4.9
 pillow>=10.1
 onnxruntime>=1.17

@@ -70,7 +70,7 @@ def jpg_pairs(folder: Path):
         if not e.exists():
             continue
         a, b = xmp(f), xmp(e)
-        if a.get("raw", "").upper().endswith(".ARW") and not any(a.get(k) for k in TONE) and b.get("auto"):
+        if a.get("raw", "").upper().endswith((".ARW", ".CR3", ".CR2")) and not any(a.get(k) for k in TONE) and b.get("auto"):
             yield f, e
 
 
