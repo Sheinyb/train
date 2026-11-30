@@ -18,7 +18,11 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - Himmelserkennung und Linienanalyse
 - **Empfohlene Korrekturen**: Entrauschen ein/aus und Stärke, Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Kontrast- bzw. Schattenkurve, Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
 - **Auch für viele Fotos**: Im Rechtsklick-Menü der Galerie, als Option „Neue Fotos automatisch optimieren“ oder per `RawKI-cli --auto`.
-- **Abgestimmt auf echte Fotos**: Die Regeln sind an 297 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt (raw.pixls.us, CC0, und Testbilder von photographyblog.com: α6700, α6400, α7 IV).
+- **Abgestimmt auf echte Fotos**: Die Regeln sind an 297 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt (raw.pixls.us, CC0, und Testbilder von photographyblog.com: α6700, α6400, α7 IV). Ergebnisse daraus:
+  - **Belichtung** richtet sich nach dem in der RAW-Datei eingebetteten Kamera-JPEG. Es ist im Mittel 0,6 Blenden heller als die neutrale Entwicklung.
+  - **Entrauschen** wird bis ISO 200 nur bei 7 % der Fotos empfohlen, ab ISO 800 immer.
+  - **Weißabgleich**: Der Kamera-Weißabgleich ist im Tageslicht zuverlässig. Automatisch korrigiert wird nur bei Kunstlicht, sonst gibt es höchstens einen Vorschlag.
+  - **Begradigen** wird nur automatisch angewendet, wenn Waagerechte und Senkrechte übereinstimmen. Schräge Fassaden lösen keine Korrektur aus.
 
 **Bildbearbeitung**
 - **KI-Entrauschen** mit [SCUNet](https://github.com/cszn/SCUNet), einem Netz, das auf echtes Kamerarauschen trainiert ist. Die Stärke ist einstellbar.

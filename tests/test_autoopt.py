@@ -41,13 +41,18 @@ def test_night_and_noise():
 
 
 def test_colour_cast_and_exposure():
-    img = np.full((200, 300, 3), [0.30, 0.22, 0.12], np.float32)     # dark, strongly warm
+    img = np.full((200, 300, 3), [0.35, 0.30, 0.25], np.float32)     # grey things under warm light
     img += np.random.default_rng(2).normal(0, 0.005, img.shape).astype(np.float32)
     a = autoopt.analyze(img, PhotoInfo(iso=800, exposure=1 / 30), None, None, [])
     s = a.apply(Settings())
     assert s.wb_temp < 0                                   # cooler to fix the warm cast
     keys = {r.key for r in a.recommendations}
     assert "wb" in keys
+    scene = np.full((200, 300, 3), 0.45, np.float32)                  # neutral grey surroundings ...
+    scene[40:160, 60:240] = [0.85, 0.45, 0.1]                         # ... with a big orange object
+    keys = {r.key for r in autoopt.analyze(scene, PhotoInfo(iso=800, exposure=1 / 30), None, None,
+                                           []).recommendations}
+    assert "wb" not in keys                                           # an orange object is no colour cast
 
 
 def test_portrait_backlight():

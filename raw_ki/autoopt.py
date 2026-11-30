@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .autostraighten import detect_angle
+from .autostraighten import detect_angle_ex
 from .color import srgb_to_linear
 from .denoise import estimate_noise_robust
 from .metadata import PhotoInfo
@@ -115,13 +115,26 @@ def _features(img: np.ndarray, info: PhotoInfo | None, sky, subject, faces) -> d
     # contrast in stops between bright and dark parts
     f["range_ev"] = math.log2(max(f["p99"], 1e-4) / max(f["p01"], 1e-4))
     f["noise"] = estimate_noise_robust(img)
-    # colour cast on near-neutral mid tones (grey-world on low-saturation pixels)
+    # colour cast on near-neutral mid tones: pick grey pixels *after* removing
+    # a provisional cast (a strong cast makes grey things look colourful),
+    # then measure the cast on them – coloured objects are ignored.
     hsv = cv2.cvtColor(img.astype(np.float32), cv2.COLOR_RGB2HSV)
-    neutral = (hsv[..., 1] < 0.25) & (lum > 0.03) & (lum < 0.7)
-    if neutral.mean() > 0.05:
-        r, g, b = (float(lin[..., c][neutral].mean()) for c in range(3))
-    else:
-        r, g, b = (float(lin[..., c].mean()) for c in range(3))
+    mid = (lum > 0.03) & (lum < 0.7)
+    # sky (blue by nature) and vegetation (green) are never neutral references
+    mid &= ~((hsv[..., 0] > 60) & (hsv[..., 0] < 170) & (hsv[..., 1] > 0.15))
+    if sky is not None:
+        mid &= sky < 0.3
+    means = np.array([float(lin[..., c][mid].mean()) if mid.any() else 1.0 for c in range(3)]) + 1e-6
+    neutral = mid
+    for _ in range(2):
+        corr = lin * (means[1] / means)
+        mx, mn = corr.max(axis=2), corr.min(axis=2)
+        neutral = mid & ((mx - mn) / np.maximum(mx, 1e-6) < 0.25)
+        if neutral.mean() < 0.02:
+            break
+        means = np.array([float(lin[..., c][neutral].mean()) for c in range(3)]) + 1e-6
+    f["neutral_share"] = float(neutral.mean())
+    r, g, b = (float(v) for v in means)
     f["cast_rb"] = math.log2(max(r, 1e-5) / max(b, 1e-5))         # >0 warm, <0 cool
     f["cast_g"] = math.log2(max(g, 1e-5) / max(math.sqrt(r * b), 1e-5))  # >0 green, <0 magenta
     f["saturation"] = float(hsv[..., 1][lum > 0.02].mean()) if (lum > 0.02).any() else 0.0
@@ -134,15 +147,20 @@ def _features(img: np.ndarray, info: PhotoInfo | None, sky, subject, faces) -> d
         hue_sky = float(np.median(hsv[..., 0][sky > 0.5])) if (sky > 0.5).any() else 0.0
         blue_sky = 170 < hue_sky < 260
         # A non-blue "sky" in a dark high-ISO photo is a lamp-lit wall, not a sky.
-        if not blue_sky and iso_ >= 1000 and float(np.median(lum)) < 0.08:
+        ev_ = None
+        if info is not None and info.exposure and info.fnumber and info.iso:
+            ev_ = math.log2(info.fnumber ** 2 / info.exposure) - math.log2(info.iso / 100)
+        if not blue_sky and ((iso_ >= 1000 and float(np.median(lum)) < 0.08) or (ev_ is not None and ev_ < 5)):
             f["sky"], sky = 0.0, None
     f["fg_median"] = f["median"]
+    f["fg_p999"] = f["p999"]
     if sky is not None and f["sky"] > 0.02:
         m = sky > 0.5
         fg = ~m
         fg[:my] = False
         if fg.sum() > 0.1 * fg.size:
             f["fg_median"] = float(np.median(lum[fg]))
+            f["fg_p999"] = float(np.percentile(lum[fg], 99.9))
         f["sky_lum"] = float(lum[m].mean()) if m.any() else 0.0
         f["sky_sat"] = float(hsv[..., 1][m].mean()) if m.any() else 0.0
         f["sky_hue"] = float(np.median(hsv[..., 0][m])) if m.any() else 0.0
@@ -182,7 +200,7 @@ def _features(img: np.ndarray, info: PhotoInfo | None, sky, subject, faces) -> d
         elif 80 < a < 100:
             nv += 1
     f["lines_v"], f["lines_h"] = nv, nh
-    f["tilt"] = detect_angle(img)
+    f["tilt"], f["tilt_sources"] = detect_angle_ex(img)
     if info is not None:
         f.update(iso=info.iso, shutter=info.exposure, fnumber=info.fnumber, focal=info.focal,
                  focal35=info.focal35 or info.focal)
@@ -205,16 +223,18 @@ def _classify(f: dict) -> list[tuple[str, float]]:
             or f["median"] < 0.012
     if night:
         s.append(("Nacht / wenig Licht", 0.9 if (ev is not None and ev < 3) else 0.7))
-    elif ev is not None and ev >= 10 and dark:
+    elif ev is not None and ev >= 10 and f["median"] < 0.025:
         s.append(("Hoher Kontrast (Tageslicht)", 0.6))
     if f["face_max"] > 0.006 and (f["faces"] <= 3 or f["face_max"] > 0.02):
         s.append(("Porträt", min(1.0, 0.6 + f["face_max"] * 15)))
     elif f["faces"]:
         s.append(("Menschen", 0.45))
-    shallow = (f.get("subject_sharp", 0) > 2.5 * max(f.get("bg_sharp", 0), 1e-4) and f["subject"] > 0.03)
+    fno = f.get("fnumber") or 0
+    shallow = (f.get("subject_sharp", 0) > 2.5 * max(f.get("bg_sharp", 0), 1e-4) and f["subject"] > 0.03
+               and (fno == 0 or fno <= 4.0))
     if shallow:
         s.append(("Nahaufnahme / Freisteller", 0.7))
-    if f["sky"] > 0.08 and f.get("sky_hue", 999) < 45 and f.get("sky_sat", 0) > 0.25:
+    if f["sky"] > 0.08 and f.get("sky_hue", 999) < 45 and f.get("sky_sat", 0) > 0.25 and (ev is None or ev >= 6):
         s.append(("Sonnenuntergang", 0.8))
     subj_l = f.get("face_lum") or f.get("subject_lum") or 0
     around = max(f.get("bg_lum", 0), f.get("sky_lum", 0))
@@ -269,29 +289,53 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
                                    "Details", {"denoise": False}))
 
     # -- exposure: bring the median to a scene-dependent target
-    target = 0.10 if night else 0.30 if bright else 0.16 if portrait else 0.14
+    target = 0.10 if night else 0.30 if bright else 0.15 if portrait else 0.12
     # exposure is judged on the foreground – a bright sky is handled by the sky mask
     med = max(f["fg_median"], 1e-4)
     ev = math.log2(target / med)
-    headroom = math.log2(1.0 / max(f["p999"], 1e-3))          # do not blow out highlights
+    cam_ev = f.get("camera_ev")
+    if cam_ev is not None:
+        # Calibrated on 31 RAWs of 25 Sony bodies: the camera JPEG is on median
+        # 0.63 EV brighter than the neutral development. Follow the camera
+        # (part of its brightness comes from its tone curve, hence 0.8).
+        ev = 0.8 * cam_ev
+    # do not blow out highlights – a bright sky is darkened separately
+    sky_handled = f["sky"] > 0.04
+    headroom = math.log2(1.0 / max(f["fg_p999"] if sky_handled else f["p999"], 1e-3))
     if ev > 0:
-        ev = min(ev, max(headroom, 0.0) + 0.3)
-    ev = float(np.clip(ev, -1.5, 1.5 if not night else 1.0))
-    if abs(ev) >= 0.15:
+        ev = min(ev, max(headroom, 0.0) + 0.5)
+    else:
+        ev *= 0.7    # bright daylight photos may stay bright: darken carefully
+    ev = float(np.clip(ev, -1.0, 1.5 if not night else 1.0))
+    if abs(ev) >= 0.4:   # below half a stop the camera exposure is kept
         where = "Vordergrund" if f["sky"] > 0.02 else "Bild"
-        recs.append(Recommendation("exposure", "Belichtung", f"{where} ist {'zu dunkel' if ev > 0 else 'zu hell'} "
-                                   f"(Mitteltöne {med * 100:.1f} %)", {"exposure": round(ev * 4) / 4}))
+        why = (f"wie von der Kamera gemessen ({'heller' if ev > 0 else 'dunkler'} als die neutrale Entwicklung)"
+               if cam_ev is not None else
+               f"{where} ist {'zu dunkel' if ev > 0 else 'zu hell'} (Mitteltöne {med * 100:.1f} %)")
+        recs.append(Recommendation("exposure", "Belichtung", why, {"exposure": round(ev * 4) / 4}))
 
-    # -- white balance: only for clear casts and not for warm moods
+    # -- white balance. Tested on 297 photos: the camera's auto white balance
+    # is reliable in daylight, a grey-world estimate is not (coloured city
+    # scenes). So: automatic only under artificial/low light, otherwise only
+    # an unticked suggestion for very strong casts.
     rb, gg = f["cast_rb"], f["cast_g"]
-    if not sunset and (abs(rb) > 0.35 or abs(gg) > 0.2):
-        part = 0.5 if "Innen / Kunstlicht" in names else 0.6
-        temp = float(np.clip(-rb * part / 1.5 * 100, -60, 60))
-        tint = float(np.clip(gg * part / 0.75 * 100, -40, 40))
+    ev100 = f.get("ev100")
+    artificial = (ev100 is not None and ev100 < 9.5) or bool(names & {"Innen / Kunstlicht", "Innenraum",
+                                                                       "Nacht / wenig Licht"})
+    strong = abs(rb) > 0.6 or abs(gg) > 0.45
+    if not sunset and f.get("neutral_share", 0) > 0.1 and ((artificial and (abs(rb) > 0.35 or abs(gg) > 0.3))
+                                                         or strong):
+        part = 0.6
+        temp = float(np.clip(-rb * part / 1.5 * 100, -35, 35))
+        tint = float(np.clip(gg * part / 0.75 * 100, -25, 25)) if abs(gg) > 0.3 else 0.0
         if abs(temp) >= 5 or abs(tint) >= 5:
-            what = "warmer" if rb > 0 else "kühler"
-            recs.append(Recommendation("wb", "Weißabgleich", f"Farbstich erkannt ({what} als neutral) – "
-                                       "wird zum Teil ausgeglichen", {"wb_temp": round(temp), "wb_tint": round(tint)}))
+            what = "warm" if rb > 0 else "kühl"
+            auto = artificial
+            recs.append(Recommendation(
+                "wb", "Weißabgleich" if auto else "Weißabgleich (bitte prüfen)",
+                (f"Kunstlicht: graue Flächen wirken {what} – wird zum Teil ausgeglichen" if auto else
+                 f"graue Flächen wirken {what} – Häkchen setzen, falls es kein gewollter Look ist"),
+                {"wb_temp": round(temp), "wb_tint": round(tint)}, enabled=auto))
 
     # -- look per scene
     look = {"enhance": True, "enhance_strength": 0.6, "local_contrast": 0.2, "vibrance": 0.15, "saturation": 0.0}
@@ -317,7 +361,7 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     if flat and not night:
         recs.append(Recommendation("curve", "Kontrastkurve", f"geringer Kontrastumfang ({f['range_ev']:.1f} Blenden)",
                                    {"curve": ((0.0, 0.0), (0.25, 0.21), (0.75, 0.8), (1.0, 1.0))}))
-    elif (f["clip_lo"] > 0.04 or contrast_sky) and f["clip_hi"] < 0.02 and not night:
+    elif (f["clip_lo"] > 0.04 or contrast_sky or backlit) and (f["clip_hi"] < 0.02 or backlit) and not night:
         recs.append(Recommendation("curve", "Schatten aufhellen", "großer Helligkeitsunterschied – dunkle "
                                    f"Bildteile ({f['clip_lo'] * 100:.0f} % fast schwarz) werden aufgehellt",
                                    {"curve": ((0.0, 0.0), (0.12, 0.17), (0.5, 0.53), (1.0, 1.0))}))
@@ -351,9 +395,14 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
 
     # -- straightening (only for small, believable tilts)
     tilt = f.get("tilt")
-    if tilt is not None and 0.3 <= abs(tilt) <= 6 and (landscape or arch or f["lines_h"] >= 3):
-        recs.append(Recommendation("angle", "Begradigen", f"Horizont/Kanten um {tilt:+.1f}° geneigt",
-                                   {"angle": float(tilt)}))
+    if tilt is not None and 0.3 <= abs(tilt) <= 3 and (landscape or arch or f["lines_h"] >= 3):
+        sure = f.get("tilt_sources", 0) >= 2
+        # Tested on real photos: slanted façades/pyramids can look like a tilt,
+        # so a tilt seen in only one line direction is offered, not applied.
+        recs.append(Recommendation("angle", "Begradigen" if sure else "Begradigen (bitte prüfen)",
+                                   f"Horizont und Senkrechte um {tilt:+.1f}° geneigt" if sure else
+                                   f"Linien um {tilt:+.1f}° geneigt – Häkchen setzen, falls gewünscht",
+                                   {"angle": float(tilt)}, enabled=sure))
 
     # -- lens
     if has_lens:
@@ -364,9 +413,21 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
 
 
 def analyze(img: np.ndarray, info: PhotoInfo | None = None, sky=None, subject=None, faces=None,
-            has_lens: bool = False) -> Analysis:
-    """``img``: sRGB preview (e.g. 1600 px, as developed), masks with the same size."""
+            has_lens: bool = False, corrected: np.ndarray | None = None,
+            camera_preview: np.ndarray | None = None) -> Analysis:
+    """``img``: sRGB preview (e.g. 1600 px, as developed), masks with the same size.
+    ``corrected``: lens-corrected version for line analysis (optional)."""
     faces = faces or []
     f = _features(img, info, sky, subject, faces)
+    if corrected is not None:
+        f["tilt"], f["tilt_sources"] = detect_angle_ex(corrected)
+    if camera_preview is not None:
+        # The JPEG embedded in the RAW shows how bright the camera itself
+        # wanted the photo (metering, scene mode, DRO).
+        cam = camera_preview.astype(np.float32) / (255.0 if camera_preview.dtype == np.uint8 else 1.0)
+        cam_l = float(np.median(srgb_to_linear(cam).mean(axis=2)))
+        own_l = float(np.median(srgb_to_linear(img).mean(axis=2)))
+        if cam_l > 1e-4 and own_l > 1e-4:
+            f["camera_ev"] = math.log2(cam_l / own_l)
     scenes = _classify(f)
     return Analysis(scenes, f, _recommend(f, scenes, has_lens))

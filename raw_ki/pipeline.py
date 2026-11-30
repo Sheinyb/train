@@ -121,7 +121,20 @@ class Processor:
                 log.warning("Gesichtserkennung fehlgeschlagen: %s", e)
         info = self.info(path) if path is not None else None
         lens = self.lens_for(path) if path is not None else None
-        return autoopt.analyze(small, info, sky, subject, faces, has_lens=lens is not None)
+        corrected = None
+        if lens is not None:  # straight lines only after the distortion correction
+            try:
+                corrected = make_geometry(small.shape[1], small.shape[0], Settings(), lens).apply(small)
+            except Exception as e:
+                log.debug("Linienanalyse ohne Objektivkorrektur: %s", e)
+        cam = None
+        if path is not None:
+            from .raw_io import is_raw, load_thumbnail
+
+            if is_raw(path):
+                cam = load_thumbnail(path, 800, info.orientation if info else 1)
+        return autoopt.analyze(small, info, sky, subject, faces, has_lens=lens is not None, corrected=corrected,
+                               camera_preview=cam)
 
     def auto_settings(self, path, base: Settings | None = None) -> tuple[Settings, object]:
         """One-click optimisation of a file: (new settings, analysis)."""
