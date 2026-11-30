@@ -1,7 +1,7 @@
 # Übergabe: RAW KI – Weiterarbeit in einer lokalen Sitzung
 
 ## Projekt
-Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.2.0).
+Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.3.0).
 Desktop-App für **Windows und macOS** (eine Codebasis, Python 3.12 + PySide6), die Sony-Alpha-RAWs
 (Ziel: α6700, `.ARW`) mit lokaler KI entrauscht, automatisch verbessert und exportiert.
 Ausführliche Doku: `README.md`.
@@ -85,6 +85,19 @@ Ausführliche Doku: `README.md`.
   Einstellungen, Szenen, Empfehlungen), Lightroom-Abgleich weiter ΔE 5,96.
 - **Offen**: keine Lightroom-Referenzen für Canon (nur Kamera-JPEG); dunkle Szenen werden durch die Auto-Tonkurve
   heller als das Canon-JPEG (wie Lightroom-Auto).
+
+## Rückmeldungen aus dem Test von 3.2.0 – erledigt (Version 3.3.0)
+- **Entrauschen nur auf Anforderung**: `Settings.denoise` ist standardmäßig aus; die Auto-Optimierung schlägt es nur
+  vor (nicht angehakt). Knopf „KI-Entrauschen“ (Taste D, Werkzeuge-Menü, Rechtsklick) misst das Rauschen
+  (`Processor.denoise_settings`, `autoopt.denoise_advice`) – für das offene oder alle markierten Fotos.
+  Presets ändern den Schalter nur, wenn sie ihn selbst setzen. CLI: neu `--denoise`.
+- **Gelber Kasten** (Markierung des 100-%-Ausschnitts) wird nicht mehr gezeichnet.
+- **Oberfläche an Lightroom Classic angelehnt**: neutrale Grautöne, Modulumschalter „Galerie | Bearbeiten“ oben
+  rechts, Histogramm + Aufnahmedaten oben im Bedienfeld, Bereiche Automatik / Grundeinstellungen / Gradationskurve /
+  Details · KI-Entrauschen / Masken / Objektivkorrekturen / Freistellen & Drehen / Presets, Werkzeugleiste unter dem Bild.
+- **Weniger Schleier**: Auto-Tonkurve gedämpft (`AUTOTONE_SHADOWS` 0,4, `AUTOTONE_HIGHLIGHTS` 0,7, Schwarzpunkt fest,
+  `AUTOTONE_CONTRAST` 0,2). Gegen Kamera-JPEGs: Kontrast −3,2 → −0,8 L*, Schwarzpunkt +2,1 → −0,6 L*;
+  Lightroom-Abweichung 5,96 → 7,29 ΔE (unbearbeitet 7,43, alte Ein-Klick-Version 9,7).
 
 ## Ursprüngliche Aufgabe (siehe oben, erledigt)
 Die Auto-Optimierung mit **eigenen α6700-RAWs** im lokalen Ordner `RAW Testbilder` feinjustieren.

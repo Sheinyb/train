@@ -36,8 +36,9 @@ FACE_MODEL = "face_yunet.onnx"
 # exactly one global curve per photo (remaining error 1.3 L*). The curve is
 # predicted from the L* percentiles of the photo as rendered so far:
 #   out(q) = w0 * in(q) + w1 * in(median) + w2 * in(2 %) + w3
-# (ridge regression), then re-anchored at the median. Leave-one-out on the
-# 33 Lightroom pairs: 6.2 ΔE (old one-click result: 9.7, unedited: 6.9).
+# (ridge regression), then re-anchored at the median and toned down (see
+# AUTOTONE_SHADOWS …). Leave-one-out on the 33 Lightroom pairs of the full
+# curve: 6.2 ΔE (old one-click result: 9.7, unedited: 6.9).
 # --------------------------------------------------------------------------
 AUTOTONE_Q = (0.5, 2, 10, 25, 50, 75, 90, 98, 99.5)
 AUTOTONE_W = (
@@ -80,6 +81,17 @@ def camera_profile(info: PhotoInfo | None) -> dict:
             "iso_scale": 0.5 if full_frame else 1.0, "camera_ref": "lens_corrected"}
 
 
+# How much of Lightroom's auto tone is used. Users found the full Lightroom
+# shadow lift veiling ("Schleier"). Measured on 26 Sony + 31 Canon gallery
+# RAWs against the camera JPEGs: contrast (L* spread) -3.2 -> -0.8 and black
+# point +2.1 -> -0.6 L*; the Lightroom deviation (33 pairs) goes from 5.9 to
+# 7.2 ΔE – still below the unedited photos (7.4) and the old one-click (9.7).
+AUTOTONE_SHADOWS = 0.4        # share of the shadow lift
+AUTOTONE_HIGHLIGHTS = 0.7     # share of the highlight compression
+AUTOTONE_KEEP_BLACK = True    # never lift the black point
+AUTOTONE_CONTRAST = 0.2       # extra mid-tone contrast around the median
+
+
 def _lstar_to_srgb(L):
     L = np.asarray(L, dtype=np.float64)
     y = np.where(L > 8, ((L + 16) / 116) ** 3, L / 903.3)
@@ -102,6 +114,11 @@ def autotone(img: np.ndarray) -> tuple[tuple, np.ndarray, np.ndarray]:
     # 5 RAWs got 0.8 EV too dark), the shape of shadows/highlights did.
     q = np.asarray(AUTOTONE_Q, dtype=np.float64)
     pout = pout + (pin[4] - pout[4]) * np.exp(-((q - 50) / 40) ** 2)
+    d = (pout - pin) * np.where(q < 50, AUTOTONE_SHADOWS, np.where(q > 50, AUTOTONE_HIGHLIGHTS, 1.0))
+    if AUTOTONE_KEEP_BLACK:
+        d[q <= 2] = np.minimum(d[q <= 2], 0.0)
+    pout = pin + d
+    pout = pin[4] + (pout - pin[4]) * (1 + AUTOTONE_CONTRAST * np.exp(-((q - 50) / 35) ** 2))
     pout = np.maximum.accumulate(np.clip(pout, 0, 100))
     xs, ys = _lstar_to_srgb(pin), _lstar_to_srgb(pout)
     # safety net for unusual histograms: never move a tone by more than 0.2
@@ -359,6 +376,27 @@ def _classify(f: dict) -> list[tuple[str, float]]:
     return s
 
 
+
+def denoise_advice(f: dict) -> tuple[bool, float, str]:
+    """(denoising worthwhile, suggested strength, reason) from measured noise and ISO."""
+    prof = f.get("profile", DEFAULT_PROFILE)
+    sigma, iso = f["noise"], f.get("iso", 0) or 0
+    # Calibrated on 297 Sony sample RAWs (preview scale): ISO 100 ≈ 1.2e-3,
+    # ISO 400 ≈ 1.9e-3, ISO 1600 ≈ 2.7e-3, ISO 6400 ≈ 4.1e-3, ISO 25600 ≈ 12.6e-3
+    strength = float(np.clip((sigma - 0.0022) / 0.004, 0, 1))
+    iso_eff = iso * prof["iso_scale"]
+    if iso_eff >= 800:
+        strength = max(strength, min(1.0, 0.3 + iso_eff / 8000))
+    if strength >= 0.25:
+        return True, strength, f"Rauschen erkannt (ISO {iso or '?'}, Rauschmaß {sigma * 1000:.1f})"
+    return False, max(strength, 0.3), f"kaum Rauschen (ISO {iso or '?'}, Rauschmaß {sigma * 1000:.1f})"
+
+
+def denoise_strength_for(img: np.ndarray, info: PhotoInfo | None = None) -> tuple[bool, float, str]:
+    """Denoising suggestion for a developed preview (e.g. 1600 px)."""
+    f = {"noise": float(estimate_noise_robust(img)), "iso": info.iso if info else 0, "profile": camera_profile(info)}
+    return denoise_advice(f)
+
 def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list[Recommendation]:
     names = {n for n, _ in scenes}
     recs: list[Recommendation] = []
@@ -371,22 +409,13 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
     flat = "Flau / dunstig" in names
     bright = "Hell / Schnee" in names
 
-    # -- noise: driven by measured noise, ISO as a hint
-    prof = f.get("profile", DEFAULT_PROFILE)
-    sigma, iso = f["noise"], f.get("iso", 0) or 0
-    # Calibrated on 297 Sony sample RAWs (preview scale): ISO 100 ≈ 1.2e-3,
-    # ISO 400 ≈ 1.9e-3, ISO 1600 ≈ 2.7e-3, ISO 6400 ≈ 4.1e-3, ISO 25600 ≈ 12.6e-3
-    strength = float(np.clip((sigma - 0.0022) / 0.004, 0, 1))
-    iso_eff = iso * prof["iso_scale"]
-    if iso_eff >= 800:
-        strength = max(strength, min(1.0, 0.3 + iso_eff / 8000))
-    if strength >= 0.25:
-        recs.append(Recommendation("denoise", "KI-Entrauschen", f"Rauschen erkannt (ISO {iso or '?'}, "
-                                   f"Rauschmaß {sigma * 1000:.1f})", {"denoise": True,
-                                                                     "denoise_strength": round(strength, 2)}))
-    else:
-        recs.append(Recommendation("denoise", "Entrauschen aus", "kaum Rauschen – spart Zeit und erhält feinste "
-                                   "Details", {"denoise": False}))
+    # -- noise: shown as a suggestion only – denoising is started separately
+    need, strength, why = denoise_advice(f)
+    if need:
+        recs.append(Recommendation("denoise", "KI-Entrauschen (Vorschlag)", why + " – mit „KI-Entrauschen“ "
+                                   "starten oder hier anhaken", {"denoise": True,
+                                                                "denoise_strength": round(strength, 2)},
+                                   enabled=False))
 
     # -- exposure: bring the median to a scene-dependent target
     target = 0.10 if night else 0.30 if bright else 0.15 if portrait else 0.12

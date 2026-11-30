@@ -311,3 +311,12 @@ def test_real_arw(tmp_path):
     p = Processor()
     out = p.export_file(ARW_SAMPLE, Settings(denoise=False), ExportOptions(out_dir=str(tmp_path), max_size=800))
     assert out[0].exists()
+
+
+def test_denoise_is_off_until_requested():
+    from raw_ki.settings import Settings, preset_settings
+    assert Settings().denoise is False
+    on = Settings()
+    on.denoise = True
+    assert preset_settings({"vibrance": 0.3}, on).denoise is True          # presets keep the switch
+    assert preset_settings({"denoise": True}, Settings()).denoise is True   # unless they set it

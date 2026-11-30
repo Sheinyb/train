@@ -182,6 +182,8 @@ class MainWindow(QMainWindow):
         self.a_series_reject = A("In Serien: alle außer dem schärfsten ablehnen", self.reject_series)
         self.a_autoangle = A("Automatisch begradigen", self.auto_straighten, "Ctrl+Shift+A")
         self.a_auto = A("Automatisch optimieren", self.auto_optimize, "A")
+        self.a_denoise = A("KI-Entrauschen", self.denoise_request, "D",
+                           tip="Foto bzw. alle markierten Fotos entrauschen (Stärke nach gemessenem Rauschen)")
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -209,7 +211,7 @@ class MainWindow(QMainWindow):
         for a in (self.a_gallery, self.a_edit, None, self.a_detail, self.a_crop, self.a_pipette, None, self.a_full):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Werkzeuge")
-        for a in (self.a_auto, None, self.a_hdr, self.a_pano, None, self.a_series, self.a_series_reject, None,
+        for a in (self.a_auto, self.a_denoise, None, self.a_hdr, self.a_pano, None, self.a_series, self.a_series_reject, None,
                   self.a_autoangle):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Hilfe")
@@ -222,14 +224,10 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         self.setUnifiedTitleAndToolBarOnMac(True)
         tb.setIconSize(QSize(18, 18))
-        self.tab_gallery = QToolButton(text="▦  Galerie", checkable=True)
-        self.tab_edit = QToolButton(text="✎  Bearbeiten", checkable=True)
-        for b in (self.tab_gallery, self.tab_edit):
-            tb.addWidget(b)
-        self.tab_gallery.clicked.connect(lambda: self._show_page("gallery"))
-        self.tab_edit.clicked.connect(lambda: self._show_page("edit"))
-        tb.addSeparator()
-        for a, t in ((self.a_open, "＋ Fotos"), (self.a_open_dir, "📁 Ordner"), (self.a_import, "💾 Karte")):
+        brand = QLabel("RAW KI")
+        brand.setObjectName("brand")
+        tb.addWidget(brand)
+        for a, t in ((self.a_open, "＋ Fotos"), (self.a_open_dir, "Ordner"), (self.a_import, "Speicherkarte")):
             b = QToolButton()
             b.setDefaultAction(a)
             b.setText(t)
@@ -237,7 +235,21 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
-        self.btn_export = QPushButton("⇪  Exportieren")
+        # module picker on the right, like Lightroom's "Bibliothek | Entwickeln"
+        self.tab_gallery = QToolButton(text="Galerie", checkable=True)
+        self.tab_edit = QToolButton(text="Bearbeiten", checkable=True)
+        sep = QLabel("|")
+        sep.setObjectName("modsep")
+        for w in (self.tab_gallery, sep, self.tab_edit):
+            if isinstance(w, QToolButton):
+                w.setObjectName("module")
+            tb.addWidget(w)
+        self.tab_gallery.clicked.connect(lambda: self._show_page("gallery"))
+        self.tab_edit.clicked.connect(lambda: self._show_page("edit"))
+        gap = QWidget()
+        gap.setFixedWidth(14)
+        tb.addWidget(gap)
+        self.btn_export = QPushButton("Exportieren …")
         self.btn_export.setObjectName("accent")
         self.btn_export.clicked.connect(self.export_dialog)
         tb.addWidget(self.btn_export)
@@ -245,7 +257,7 @@ class MainWindow(QMainWindow):
         # ---- central
         central = QWidget()
         cl = QVBoxLayout(central)
-        cl.setContentsMargins(8, 0, 8, 0)
+        cl.setContentsMargins(0, 0, 0, 0)
         self.notice = Notice()
         cl.addWidget(self.notice)
         self.pages = QStackedWidget()
@@ -273,9 +285,12 @@ class MainWindow(QMainWindow):
     def _build_gallery_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         bar = QHBoxLayout()
+        bar.setContentsMargins(10, 6, 10, 6)
         self.search = QLineEdit()
+        self.search.setMinimumWidth(220)
         self.search.setPlaceholderText("🔍  Dateiname suchen …")
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(260)
@@ -334,8 +349,12 @@ class MainWindow(QMainWindow):
         # -- left: preview + filmstrip
         left = QWidget()
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 6, 0, 0)
-        bar = QHBoxLayout()
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(0)
+        viewbar = QWidget()
+        viewbar.setObjectName("viewbar")
+        bar = QHBoxLayout(viewbar)
+        bar.setContentsMargins(8, 4, 8, 4)
         self.btn_detail = QPushButton("🔍 100 %")
         self.btn_detail.setCheckable(True)
         self.btn_detail.setToolTip("100 %-Ansicht (Z) – im ganzen Bild klicken wählt die Stelle")
@@ -354,8 +373,8 @@ class MainWindow(QMainWindow):
         self.photo_title = QLabel()
         self.photo_title.setObjectName("dim")
         bar.addWidget(self.photo_title)
-        ll.addLayout(bar)
         views = QHBoxLayout()
+        views.setSpacing(2)
         self.view_before = ImageView()
         self.view_before.label = "Vorher"
         self.view_before.hide()
@@ -366,7 +385,8 @@ class MainWindow(QMainWindow):
         ll.addLayout(views, 1)
         self.preview_status = QLabel(" ")
         self.preview_status.setObjectName("dim")
-        ll.addWidget(self.preview_status)
+        bar.insertWidget(bar.count() - 1, self.preview_status)
+        ll.addWidget(viewbar)
         self.strip = QListView()
         self.strip.setViewMode(QListView.IconMode)
         self.strip.setFlow(QListView.LeftToRight)
@@ -375,7 +395,8 @@ class MainWindow(QMainWindow):
         self.strip.setUniformItemSizes(True)
         self.strip.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.strip.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.strip.setFixedHeight(118)
+        self.strip.setFixedHeight(112)
+        self.strip.setObjectName("strip")
         self.strip.setModel(self.proxy)
         self.strip.setItemDelegate(GalleryDelegate(self.library, compact=True))
         self.strip.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -395,19 +416,24 @@ class MainWindow(QMainWindow):
         panel = QFrame()
         panel.setObjectName("panel")
         pl = QVBoxLayout(panel)
-        pl.setContentsMargins(10, 10, 10, 10)
-        pl.setSpacing(4)
+        pl.setContentsMargins(0, 0, 0, 10)
+        pl.setSpacing(0)
 
-        sec = Section("Info")
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(10, 10, 10, 8)
+        tl.setSpacing(4)
         self.histogram = Histogram()
-        sec.add(self.histogram)
+        tl.addWidget(self.histogram)
         self.info_label = QLabel("–")
+        self.info_label.setObjectName("meta")
         self.info_label.setWordWrap(True)
         self.info_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        sec.add(self.info_label)
-        pl.addWidget(sec)
+        tl.addWidget(self.info_label)
+        pl.addWidget(top)
 
-        sec = Section("✨ Auto-Optimierung")
+        pct = lambda v: f"{v * 100:.0f} %"  # noqa: E731
+        sec = Section("Automatik")
         self.btn_auto = QPushButton("✨  Automatisch optimieren")
         self.btn_auto.setObjectName("accent")
         self.btn_auto.setToolTip("Erkennt die Art des Fotos (Landschaft, Porträt, Nacht, Gegenlicht …) und wendet "
@@ -427,31 +453,10 @@ class MainWindow(QMainWindow):
         sec.add(self.auto_list)
         pl.addWidget(sec)
 
-        sec = Section("Preset")
-        row = QHBoxLayout()
-        self.preset_combo = QComboBox()
-        self.preset_combo.setToolTip("Preset auf dieses Foto anwenden")
-        self.btn_preset_save = QPushButton("💾")
-        self.btn_preset_save.setToolTip("Aktuelle Einstellungen als Preset speichern")
-        self.btn_preset_del = QPushButton("🗑")
-        self.btn_preset_del.setToolTip("Eigenes Preset löschen")
-        for b in (self.btn_preset_save, self.btn_preset_del):
-            b.setFixedWidth(40)
-        row.addWidget(self.preset_combo, 1)
-        row.addWidget(self.btn_preset_save)
-        row.addWidget(self.btn_preset_del)
-        sec.add_layout(row)
-        pl.addWidget(sec)
-        self._fill_preset_combo()
-
-        pct = lambda v: f"{v * 100:.0f} %"  # noqa: E731
-        sec = Section("KI-Entrauschen")
-        self.cb_denoise = sec.add(QCheckBox("aktiv"))
-        self.s_denoise = sec.add(ValueSlider("Stärke", 0, 1, 1.0, 0.01, pct,
-                                             "Mischung zwischen Original und KI-Ergebnis"))
-        pl.addWidget(sec)
-
-        sec = Section("Weißabgleich")
+        sec = Section("Grundeinstellungen")
+        t = QLabel("WEISSABGLEICH")
+        t.setObjectName("sub")
+        sec.add(t)
         self.s_temp = sec.add(ValueSlider("Temperatur", -100, 100, 0, 1, lambda v: f"{v:+.0f}",
                                           "Negativ = kühler (blauer), positiv = wärmer"))
         self.s_tint = sec.add(ValueSlider("Tönung", -100, 100, 0, 1, lambda v: f"{v:+.0f}",
@@ -463,9 +468,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self.btn_pipette2)
         row.addWidget(self.btn_wb_reset)
         sec.add_layout(row)
-        pl.addWidget(sec)
-
-        sec = Section("Licht && Farbe")
+        t = QLabel("TON & PRÄSENZ")
+        t.setObjectName("sub")
+        sec.add(t)
         self.s_exposure = sec.add(ValueSlider("Belichtung", -3, 3, 0, 0.05, lambda v: f"{v:+.2f} EV"))
         self.cb_enhance = sec.add(QCheckBox("KI-Farben && Kontrast"))
         self.s_enhance = sec.add(ValueSlider("KI-Stärke", 0, 1, 0.6, 0.01, pct,
@@ -489,7 +494,17 @@ class MainWindow(QMainWindow):
         sec.add_layout(row)
         pl.addWidget(sec)
 
-        sec = Section("KI-Masken: Himmel && Motiv", expanded=False)
+        sec = Section("Details · KI-Entrauschen")
+        self.btn_denoise = sec.add(QPushButton("✦  KI-Entrauschen"))
+        self.btn_denoise.setObjectName("accent")
+        self.btn_denoise.setToolTip("Misst das Rauschen und schaltet das KI-Entrauschen mit passender Stärke ein (D).\n"
+                                    "Sind mehrere Fotos markiert, gilt es für alle markierten.")
+        self.cb_denoise = sec.add(QCheckBox("aktiv"))
+        self.s_denoise = sec.add(ValueSlider("Stärke", 0, 1, 1.0, 0.01, pct,
+                                             "Mischung zwischen Original und KI-Ergebnis"))
+        pl.addWidget(sec)
+
+        sec = Section("Masken · Himmel && Motiv", expanded=False)
         row = QHBoxLayout()
         row.addWidget(QLabel("Maske zeigen"))
         self.mask_view = QComboBox()
@@ -514,7 +529,7 @@ class MainWindow(QMainWindow):
         self.s_sub_sat = sec.add(ValueSlider("Sättigung", -1, 1, 0, 0.01, lambda v: f"{v * 100:+.0f}"))
         pl.addWidget(sec)
 
-        sec = Section("Objektivkorrektur")
+        sec = Section("Objektivkorrekturen")
         self.lens_label = QLabel("–")
         self.lens_label.setWordWrap(True)
         self.lens_label.setObjectName("dim")
@@ -526,7 +541,7 @@ class MainWindow(QMainWindow):
         self.cb_autoscale = sec.add(QCheckBox("Ränder automatisch beschneiden"))
         pl.addWidget(sec)
 
-        sec = Section("Drehen && Zuschnitt")
+        sec = Section("Freistellen && Drehen")
         row = QHBoxLayout()
         self.btn_rot_l = QPushButton("⟲ 90°")
         self.btn_rot_r = QPushButton("⟳ 90°")
@@ -547,6 +562,23 @@ class MainWindow(QMainWindow):
         sec.add_layout(row)
         pl.addWidget(sec)
 
+        sec = Section("Presets", expanded=False)
+        row = QHBoxLayout()
+        self.preset_combo = QComboBox()
+        self.preset_combo.setToolTip("Preset auf dieses Foto anwenden")
+        self.btn_preset_save = QPushButton("💾")
+        self.btn_preset_save.setToolTip("Aktuelle Einstellungen als Preset speichern")
+        self.btn_preset_del = QPushButton("🗑")
+        self.btn_preset_del.setToolTip("Eigenes Preset löschen")
+        for b in (self.btn_preset_save, self.btn_preset_del):
+            b.setFixedWidth(40)
+        row.addWidget(self.preset_combo, 1)
+        row.addWidget(self.btn_preset_save)
+        row.addWidget(self.btn_preset_del)
+        sec.add_layout(row)
+        pl.addWidget(sec)
+        self._fill_preset_combo()
+
         row = QHBoxLayout()
         self.btn_reset_all = QPushButton("Standard")
         self.btn_copy = QPushButton("Kopieren")
@@ -555,7 +587,7 @@ class MainWindow(QMainWindow):
         self.btn_apply_sel.setToolTip("Einstellungen dieses Fotos auf alle in der Filmleiste markierten Fotos übertragen")
         for b in (self.btn_reset_all, self.btn_copy, self.btn_paste, self.btn_apply_sel):
             row.addWidget(b)
-        pl.addSpacing(8)
+        row.setContentsMargins(10, 8, 10, 0)
         pl.addLayout(row)
         pl.addStretch(1)
         scroll.setWidget(panel)
@@ -611,6 +643,7 @@ class MainWindow(QMainWindow):
         self.mask_view.currentIndexChanged.connect(lambda _: self.engine.set_mask_overlay(self.mask_view.currentData()))
         self.btn_auto_angle.clicked.connect(self.auto_straighten)
         self.btn_auto.clicked.connect(self.auto_optimize)
+        self.btn_denoise.clicked.connect(self.denoise_request)
         self.auto_list.itemChanged.connect(self._auto_item_changed)
         self.engine.analyzed.connect(self._on_analyzed)
         self.btn_rot_l.clicked.connect(lambda: self._rotate(-1))
@@ -952,8 +985,7 @@ class MainWindow(QMainWindow):
             return  # wait for the uncropped render
         after = res["before"] if self._showing_before else res["after"]
         self.view.label = "Vorher" if self._showing_before else ""
-        self.view.set_image(after, None if self.view.mode == "crop" else res.get("marker")
-                            if self.engine.mode == "whole" else None)
+        self.view.set_image(after, None)   # no box marking the 100 % window – it only distracted
         if self.btn_compare.isChecked():
             self.view_before.set_image(res["before"])
 
@@ -1210,6 +1242,51 @@ class MainWindow(QMainWindow):
             return f"{done} Foto(s) automatisch optimiert"
         self.jobs.submit("Auto-Optimierung", run)
 
+    # ---------------------------------------------------------- denoising
+    def _denoise_targets(self) -> list[PhotoItem]:
+        sel = self._selected_items()
+        if self.pages.currentIndex() == 0 or len(sel) > 1:
+            return sel
+        return [self.current] if self.current is not None else sel
+
+    def denoise_request(self):
+        items = self._denoise_targets()
+        if items:
+            self._denoise_items(items)
+
+    def denoise_selection(self):
+        items = self._selected_items()
+        if items:
+            self._denoise_items(items)
+
+    def _denoise_items(self, items):
+        """Switch KI denoising on – strength from the measured noise of each photo."""
+        self._flush_save()
+        proc, lib = self.processor, self.library
+        self.btn_denoise.setEnabled(False)
+
+        def run(progress, cancel):
+            done = 0
+            for n, it in enumerate(items):
+                if cancel.is_set():
+                    break
+                progress(f"Rauschen messen {n + 1}/{len(items)}: {it.name}", n / len(items))
+                try:
+                    s, why = proc.denoise_settings(it.path, it.state.settings)
+                    it.state.settings = s
+                    it.state.edited = True
+                    lib.save_state(it)
+                    done += 1
+                except Exception as e:
+                    log.warning("Entrauschen von %s: %s", it.path, e)
+                    it.error = f"Entrauschen fehlgeschlagen: {e}"
+            if self.current in items:
+                self.externalPaths.emit([])   # refresh the editor via the GUI thread
+            if len(items) == 1 and done:
+                return f"KI-Entrauschen eingeschaltet ({s.denoise_strength * 100:.0f} %, {why})"
+            return f"KI-Entrauschen für {done} Foto(s) eingeschaltet – wird beim Export angewendet"
+        self.jobs.submit("KI-Entrauschen", run)
+
     def auto_straighten(self):
         if self.current is None:
             return
@@ -1405,6 +1482,7 @@ class MainWindow(QMainWindow):
         m.addAction("Bearbeiten", lambda: self._open_index(view.indexAt(pos), edit=True))
         m.addAction(f"Exportieren ({n}) …", lambda: self.export_dialog(force_selected=True))
         m.addAction(f"✨ Automatisch optimieren ({n})", self.auto_optimize_selection)
+        m.addAction(f"✦ KI-Entrauschen ({n})", self.denoise_selection)
         m.addSeparator()
         rm = m.addMenu("Bewerten")
         for i in range(6):
@@ -1519,6 +1597,7 @@ class MainWindow(QMainWindow):
     def _jobs_idle(self):
         for w in (self.job_label, self.job_bar, self.job_cancel):
             w.hide()
+        self.btn_denoise.setEnabled(True)
 
     # ================================================================ tools
     def _merge_items(self, title, minimum=2):

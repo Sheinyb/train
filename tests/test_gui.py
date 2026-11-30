@@ -77,6 +77,12 @@ def test_gui_workflow(window, tmp_path):
     assert w.current.state.settings.local_contrast == pytest.approx(base.local_contrast)
     w.do_undo()
 
+    # denoising never starts by itself – only with the button (D)
+    assert not w.current.state.settings.denoise
+    w.denoise_request()
+    assert pump(app, 60, lambda: w.current.state.settings.denoise and w.cb_denoise.isChecked())
+    w.cb_denoise.setChecked(False)
+
     # rating, preset, crop, rotation
     w.rate(4)
     assert w.current.state.rating == 4

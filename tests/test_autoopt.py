@@ -24,9 +24,7 @@ def test_landscape_recommendations():
     names = [n for n, _ in a.scenes]
     assert "Landschaft / Stadtansicht" in names
     keys = {r.key for r in a.recommendations}
-    assert {"look", "sky", "lens", "denoise"} <= keys
-    den = next(r for r in a.recommendations if r.key == "denoise")
-    assert den.changes == {"denoise": False}            # ISO 100 -> no denoising needed
+    assert {"look", "sky", "lens"} <= keys and "denoise" not in keys   # clean photo: no suggestion
     s = a.apply(Settings())
     assert s.local_contrast > 0 and s.lens_enabled   # landscape: a little clarity
 
@@ -37,7 +35,9 @@ def test_night_and_noise():
     a = autoopt.analyze(img, PhotoInfo(iso=12800, exposure=1 / 30), None, None, [])
     assert a.main_scene == "Nacht / wenig Licht"
     s = a.apply(Settings())
-    assert s.denoise and s.denoise_strength >= 0.9 and s.exposure > 0
+    assert not s.denoise and s.exposure > 0             # one click never starts the slow denoising
+    den = next(r for r in a.recommendations if r.key == "denoise")
+    assert not den.enabled and den.changes["denoise_strength"] >= 0.9   # … but suggests it
 
 
 def test_colour_cast_and_exposure():
@@ -106,8 +106,9 @@ def test_face_detector_runs():
 
 
 def test_autotone_shapes_like_lightroom():
-    """Auto tone (calibrated on Lightroom-Auto): lift shadows, hold the mid
-    tones, protect upper mid tones – always a valid, monotone curve."""
+    """Auto tone (calibrated on Lightroom-Auto, toned down): lift shadows a
+    little, keep the black point and the mid-tone contrast – always a valid,
+    monotone curve."""
     ramp = np.tile(np.linspace(0, 1, 512, dtype=np.float32)[None, :, None], (60, 1, 3))
     for img in (ramp, ramp * 0.6):
         pts, pin, pout = autoopt.autotone(img)
@@ -115,8 +116,9 @@ def test_autotone_shapes_like_lightroom():
         xs, ys = zip(*pts)
         assert list(xs) == sorted(xs) and list(ys) == sorted(ys)
         assert abs(pout[4] - pin[4]) < 0.5                    # median (L*) unchanged
-        assert pout[2] > pin[2] + 1                           # shadows lifted
-        assert pout[5] < pin[5]                               # upper mid tones held back
+        assert pout[2] > pin[2]                               # shadows lifted (gently) …
+        assert pout[0] <= pin[0] + 1e-6 and pout[1] <= pin[1] + 1e-6   # … but the black point stays
+        assert pout[2] - pin[2] < 4                           # gentle: no veil over the shadows
 
 
 def test_tone_curve_recommendation_uses_render():

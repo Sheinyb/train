@@ -30,7 +30,7 @@ GROUPS = {
 @dataclass
 class Settings:
     """Everything that changes how one photo looks (stored per photo)."""
-    denoise: bool = True
+    denoise: bool = False              # only on request ("KI-Entrauschen" button), it is slow
     denoise_strength: float = 1.0      # 0..1
     enhance: bool = True
     enhance_strength: float = 0.6      # 0..1
@@ -235,7 +235,9 @@ def preset_settings(values: dict, base: Settings | None = None) -> Settings:
     base = base.copy() if base else Settings()
     full = Settings().to_dict()
     full.update({k: v for k, v in values.items() if k in PRESET_KEYS})
-    return Settings.from_dict({k: full[k] for k in PRESET_KEYS}, base)
+    # Denoising is switched on separately; a preset only changes it when it says so.
+    keys = [k for k in PRESET_KEYS if k not in GROUPS["denoise"][1] or k in values]
+    return Settings.from_dict({k: full[k] for k in keys}, base)
 
 
 class PresetStore:

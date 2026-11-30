@@ -16,12 +16,12 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - Bildstatistik: Helligkeit, Kontrastumfang, Rauschen in gleichmäßigen Flächen, Farbstich
   - KI-Gesichtserkennung (YuNet) und KI-Motiverkennung (IS-Net)
   - Himmelserkennung und Linienanalyse
-- **Empfohlene Korrekturen**: Entrauschen ein/aus und Stärke, Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Auto-Tonwerte (Tiefen und Lichter wie Lightroom-Auto), Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
+- **Empfohlene Korrekturen**: Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Auto-Tonwerte (an Lightroom-Auto angelehnt, aber mit festem Schwarzpunkt und mehr Kontrast – ohne Grauschleier), Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
 - **Auch für viele Fotos**: Im Rechtsklick-Menü der Galerie, als Option „Neue Fotos automatisch optimieren“ oder per `RawKI-cli --auto`.
 - **Abgestimmt auf echte Fotos**: Die Regeln sind an knapp 300 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt, darunter die frei lizenzierten Beispieldateien von raw.pixls.us (CC0). Ergebnisse daraus:
   - **Belichtung** richtet sich nach dem in der RAW-Datei eingebetteten Kamera-JPEG. Bei der α6700 trifft es die neutrale Lightroom-Entwicklung auf ±0,1 Blenden genau.
   - **Auto-Tonwerte**: Lightroom-Auto ist pro Foto praktisch eine einzige Tonkurve. RAW KI sagt diese Kurve aus dem Histogramm voraus (abgeglichen mit 33 Lightroom-Auto-Bearbeitungen von α6700-Fotos): Tiefen aufhellen, Lichter schützen, Mitteltöne halten. Abweichung zu Lightroom-Auto ΔE 6,0 statt 9,7 vorher (direkt aus der ARW: 6,8 statt 7,2).
-  - **Entrauschen** wird bis ISO 200 nur bei 7 % der Fotos empfohlen, ab ISO 800 immer.
+  - **Entrauschen** startet nie von selbst: Die Auto-Optimierung schlägt es nur vor (bis ISO 200 bei 7 % der Fotos, ab ISO 800 immer). Ausgelöst wird es mit dem Knopf **KI-Entrauschen** (Taste D) – für das offene Foto oder alle markierten; die Stärke richtet sich nach dem gemessenen Rauschen.
   - **Canon**: eigenes Kameraprofil, abgestimmt an 31 RAWs der EOS R8 (dpreview-Galerie): Belichtungsbezug am objektivkorrigierten Bild (RF-Objektive werden in der Kamera korrigiert), Vollformat rauscht eine Blende weniger. Die Sony-Abstimmung bleibt davon unberührt.
   - **Weißabgleich**: Der Kamera-Weißabgleich ist im Tageslicht zuverlässig. Automatisch korrigiert wird nur bei Kunstlicht, sonst gibt es höchstens einen Vorschlag.
   - **Begradigen** wird nur automatisch angewendet, wenn Waagerechte und Senkrechte übereinstimmen. Schräge Fassaden lösen keine Korrektur aus.
@@ -95,6 +95,7 @@ Unter **Actions → Build** auf GitHub den neuesten erfolgreichen Lauf öffnen. 
 | **G / E** | Galerie / Bearbeiten |
 | **← →** | Vorheriges / nächstes Foto |
 | **A** | Automatisch optimieren |
+| **D** | KI-Entrauschen (Foto bzw. alle markierten) |
 | **1–5, 0, X** | Sterne, Bewertung entfernen, Ablehnen |
 | **Z** | 100 %-Ansicht (vorher ins Bild klicken, um die Stelle zu wählen) |
 | **B** (halten) | Vorher-Ansicht |
@@ -157,7 +158,7 @@ raw_ki/enhance.py      KI-3D-LUT, Klarheit, Dynamik
 raw_ki/pipeline.py     Gesamter Ablauf und Export
 raw_ki/settings.py     Einstellungen pro Foto, Presets, Sidecar-Dateien
 raw_ki/importer.py     Speicherkarten-Import
-raw_ki/gui/            Oberfläche (PySide6): Galerie, Bearbeiten, Dialoge
+raw_ki/gui/            Oberfläche (PySide6, an Lightroom Classic angelehnt): Galerie, Bearbeiten, Dialoge
 installer/rawki.iss    Windows-Installer
 ```
 

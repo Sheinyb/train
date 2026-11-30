@@ -86,7 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--auto", action="store_true",
                     help="Fotos ohne eigene Einstellungen automatisch optimieren (Szene erkennen, empfohlene "
                          "Korrekturen anwenden)")
-    ap.add_argument("--no-denoise", action="store_true", help="nicht entrauschen")
+    ap.add_argument("--denoise", action="store_true",
+                    help="KI-Entrauschen einschalten (Stärke nach gemessenem Rauschen)")
+    ap.add_argument("--no-denoise", action="store_true", help="nicht entrauschen (auch wenn in der App eingestellt)")
     ap.add_argument("--no-lens", action="store_true", help="keine Objektivkorrektur")
     ap.add_argument("-f", "--format", default="JPG",
                     help="Format(e), mit Komma getrennt: " + ", ".join(FORMATS) + " (z. B. JPG,TIFF16)")
@@ -153,6 +155,13 @@ def _run(a, presets: PresetStore) -> int:
                     print(f"[{i}/{len(files)}] {f.name}: erkannt {analysis.summary()}")
                 except Exception as e:
                     print(f"[{i}/{len(files)}] {f.name}: Auto-Optimierung fehlgeschlagen ({e})", file=sys.stderr)
+            if a.denoise and not a.no_denoise:
+                try:
+                    s, why = proc.denoise_settings(f, s)
+                    print(f"[{i}/{len(files)}] {f.name}: Entrauschen {s.denoise_strength * 100:.0f} % ({why})")
+                except Exception as e:
+                    print(f"[{i}/{len(files)}] {f.name}: Rauschmessung fehlgeschlagen ({e})", file=sys.stderr)
+                    s.denoise = True
             if a.no_denoise:
                 s.denoise = False
             if a.no_lens:

@@ -163,6 +163,16 @@ class Processor:
         a = self.analyze(small, path)
         return a.apply(base or Settings()), a
 
+    def denoise_settings(self, path, base: Settings | None = None) -> tuple[Settings, str]:
+        """``base`` with KI denoising switched on at the strength the measured noise calls for."""
+        from . import autoopt
+
+        small = resize_max(load_image(path, half_size=True), 1600)
+        need, strength, why = autoopt.denoise_strength_for(small, self.info(path))
+        s = (base or Settings()).copy()
+        s.denoise, s.denoise_strength = True, round(strength, 2)
+        return s, why
+
     def compute_masks(self, img: np.ndarray, max_size: int = 1600):
         """(sky, subject) masks with the size of ``img`` (subject may be None)."""
         small = resize_max(img, max_size)

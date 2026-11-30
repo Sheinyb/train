@@ -95,7 +95,7 @@ class Section(QWidget):
         self._title = title
         self.body = QWidget()
         self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(6, 4, 4, 8)
+        self.body_layout.setContentsMargins(10, 2, 8, 10)
         self.body_layout.setSpacing(2)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -106,7 +106,7 @@ class Section(QWidget):
         self._toggle(expanded)
 
     def _toggle(self, on):
-        self.button.setText(("▾  " if on else "▸  ") + self._title)
+        self.button.setText(f"{self._title}   {'▾' if on else '◂'}")
         self.body.setVisible(on)
 
     def add(self, w):
@@ -228,7 +228,7 @@ class ImageView(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(theme.BG))
+        p.fillRect(self.rect(), QColor(theme.VIEW or theme.BG))
         t = self.target()
         if t is None:
             p.setPen(QColor(theme.TEXT_DIM))
@@ -264,12 +264,6 @@ class ImageView(QWidget):
             p.setBrush(QColor(theme.ACCENT))
             for c in (cr.topLeft(), cr.topRight(), cr.bottomLeft(), cr.bottomRight()):
                 p.drawRect(QRectF(c.x() - 5, c.y() - 5, 10, 10))
-        elif self._marker:
-            mx, my, mw, mh = self._marker
-            p.setPen(QPen(QColor(theme.ACCENT), 2))
-            p.setBrush(Qt.NoBrush)
-            p.drawRect(QRectF(t.x() + (mx - mw / 2) * t.width(), t.y() + (my - mh / 2) * t.height(),
-                              mw * t.width(), mh * t.height()))
 
     def _rel(self, pos) -> tuple[float, float] | None:
         t = self.target()

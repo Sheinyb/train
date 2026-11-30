@@ -256,9 +256,11 @@ class GalleryDelegate(QStyledItemDelegate):
         r = QRectF(option.rect).adjusted(4, 4, -4, -4)
         selected = option.state & QStyle.State_Selected
         hover = option.state & QStyle.State_MouseOver
-        p.setPen(QPen(QColor(theme.ACCENT), 2) if selected else Qt.NoPen)
-        p.setBrush(QColor(theme.PANEL2 if (selected or hover) else theme.PANEL))
-        p.drawRoundedRect(r, 8, 8)
+        # Lightroom-like grid cell: grey tile, lighter when selected/hovered
+        p.setPen(QPen(QColor(theme.HEADER or theme.ACCENT), 1.5) if selected else Qt.NoPen)
+        p.setBrush(QColor((theme.CHECKED or theme.PANEL2) if selected else
+                          (theme.HOVER or theme.PANEL2) if hover else theme.PANEL2))
+        p.drawRoundedRect(r, 3, 3)
         text_h = 0 if self.compact else 40
         img_r = r.adjusted(6, 6, -6, -6 - text_h)
         if item.thumb is not None and not item.thumb.isNull():
@@ -303,9 +305,9 @@ class GalleryDelegate(QStyledItemDelegate):
                        p.fontMetrics().elidedText(item.name, Qt.ElideMiddle, int(tr.width())))
             sr = QRectF(r.left() + 8, r.bottom() - 20, r.width() - 16, 16)
             rating = max(item.state.rating, 0)
-            p.setPen(QColor(theme.ACCENT))
+            p.setPen(QColor(theme.HEADER or theme.TEXT))
             p.drawText(sr, Qt.AlignLeft | Qt.AlignVCenter, "★" * rating)
-            p.setPen(QColor(theme.BORDER))
+            p.setPen(QColor(theme.TEXT_DIM))
             p.drawText(sr.adjusted(p.fontMetrics().horizontalAdvance("★" * rating), 0, 0, 0),
                        Qt.AlignLeft | Qt.AlignVCenter, "★" * (5 - rating))
             right = f"ISO {item.info.iso}" if item.info and item.info.iso else ""
@@ -315,7 +317,7 @@ class GalleryDelegate(QStyledItemDelegate):
                 p.setPen(QColor(theme.TEXT_DIM))
                 p.drawText(sr, Qt.AlignRight | Qt.AlignVCenter, right)
         elif item.state.rating > 0:
-            p.setPen(QColor(theme.ACCENT))
+            p.setPen(QColor(theme.HEADER or theme.TEXT))
             p.drawText(QRect(int(r.left()) + 8, int(r.bottom()) - 20, int(r.width()), 16),
                        Qt.AlignLeft, "★" * item.state.rating)
         p.restore()

@@ -136,8 +136,8 @@ def test_canon_full_frame_iso_hint():
     keys = lambda info: {r.key: r.changes for r in autoopt.analyze(img, info, None, None, []).recommendations}  # noqa: E731
     r8 = keys(PhotoInfo(make="Canon", model="Canon EOS R8", iso=1000, exposure=1 / 125, fnumber=4))
     a67 = keys(PhotoInfo(make="SONY", model="ILCE-6700", iso=1000, exposure=1 / 125, fnumber=4))
-    assert r8["denoise"] == {"denoise": False}          # clean full-frame sensor at ISO 1000
-    assert a67["denoise"]["denoise"] is True            # Sony rule unchanged
+    assert "denoise" not in r8                          # clean full-frame sensor at ISO 1000
+    assert a67["denoise"]["denoise"] is True            # Sony rule unchanged (as a suggestion)
 
 
 @pytest.mark.skipif(not __import__("os").environ.get("RAW_KI_TEST_CR3"), reason="RAW_KI_TEST_CR3 nicht gesetzt")
