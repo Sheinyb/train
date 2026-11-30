@@ -56,6 +56,14 @@ def _pil_writer(fmt: str, **fixed):
             im.save(path, fmt, icc_profile=srgb_icc(), exif=exif or b"", **kw)
         except (TypeError, ValueError, KeyError):
             im.save(path, fmt, **kw)  # format without ICC/EXIF support
+        except OSError:
+            if fmt != "JPEG" or not (kw.get("optimize") or kw.get("progressive")):
+                raise
+            # Pillow ≥ 13 reserves only ~1 byte/pixel for optimised/progressive
+            # JPEGs; very detailed or noisy photos at 4:4:4 do not fit
+            # ("Suspension not allowed here"). Baseline JPEG streams instead.
+            kw.update(optimize=False, progressive=False)
+            im.save(path, fmt, icc_profile=srgb_icc(), exif=exif or b"", **kw)
     return write
 
 

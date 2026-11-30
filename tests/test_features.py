@@ -320,3 +320,14 @@ def test_denoise_is_off_until_requested():
     on.denoise = True
     assert preset_settings({"vibrance": 0.3}, on).denoise is True          # presets keep the switch
     assert preset_settings({"denoise": True}, Settings()).denoise is True   # unless they set it
+
+
+def test_jpeg_export_of_noisy_photo(tmp_path):
+    """Pillow 13: optimised/progressive JPEG of a noisy 4:4:4 image overflowed its buffer."""
+    import numpy as np
+    from PIL import Image
+    from raw_ki import export_formats
+    img = np.random.default_rng(0).random((600, 800, 3)).astype(np.float32)
+    out = export_formats.write("JPG", img, tmp_path / "rauschen.jpg", quality=92)
+    with Image.open(out) as im:
+        assert im.size == (800, 600)
