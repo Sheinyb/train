@@ -190,6 +190,17 @@ def texture_mask(y: np.ndarray, sigma_noise: float, scale: float = 1.0) -> np.nd
     return _smoothstep(g, 2.0 * n, 6.0 * n)
 
 
+def detail_weight(sigma: float) -> float:
+    """How much of the "Details" setting is used at a given noise level.
+
+    Compared with Lightroom's AI Denoise on seven α6700 photos (ISO 100–6400,
+    textured crops, high-pass PSNR): with little noise (σ ≤ 0.003) bringing
+    texture back moves the result closer to Lightroom, with strong noise
+    (σ ≈ 0.01–0.016, ISO 3200+) it only brings noise back. So the effect
+    fades out between those levels."""
+    return float(np.clip(1.0 - (sigma - 0.003) / 0.010, 0.15, 1.0))
+
+
 def combine(original: np.ndarray, denoised: np.ndarray, luma_strength: float = 1.0,
             color_strength: float = 1.0, detail: float = 0.0, weight: np.ndarray | None = None,
             scale: float = 1.0) -> np.ndarray:
@@ -214,7 +225,7 @@ def combine(original: np.ndarray, denoised: np.ndarray, luma_strength: float = 1
     if detail > 0.001:
         sig = estimate_noise_robust(original)
         t = texture_mask(yd, sig, scale)
-        y = y + (yo - y) * (np.float32(min(detail, 1.0) * 0.7) * t)
+        y = y + (yo - y) * (np.float32(min(detail, 1.0) * 0.7 * detail_weight(sig)) * t)
     c = co + (cd - co) * np.float32(color_strength)
     return np.clip(y[..., None] + c, 0.0, 1.0).astype(np.float32)
 

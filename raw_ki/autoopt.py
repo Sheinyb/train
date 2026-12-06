@@ -59,7 +59,8 @@ AUTOTONE_W = (
 # references); that is the default and must stay as it is. Brand profiles
 # only change what was measured on that brand.
 # --------------------------------------------------------------------------
-DEFAULT_PROFILE = {"name": "Sony/Standard", "ev_min": -1.5, "iso_scale": 1.0, "camera_ref": "neutral"}
+DEFAULT_PROFILE = {"name": "Sony/Standard", "ev_min": -1.5, "iso_scale": 1.0, "camera_ref": "neutral",
+                   "look_scale": 1.0}
 
 
 def camera_profile(info: PhotoInfo | None) -> dict:
@@ -77,8 +78,12 @@ def camera_profile(info: PhotoInfo | None) -> dict:
     #   auto brightness (clock at ISO 4000: 1.6 EV too bright with -1.5 EV).
     # * Full frame: R8 at ISO 1600 is as clean as the a6700 at ISO 800
     #   (measured noise), so the ISO hint for denoising counts half.
+    # * AI look: the Sony value (0.3, from the user's Lightroom edits) lifted the
+    #   blacks of the contrasty Canon pictures by 3.4 L* over the camera JPEGs;
+    #   0.5 keeps them at +1.5 L* (ΔE to the camera JPEGs 11.7 -> 11.3, |EV| 0.34 -> 0.30).
     return {"name": "Canon" + (" Vollformat" if full_frame else " APS-C"), "ev_min": -2.5,
-            "iso_scale": 0.5 if full_frame else 1.0, "camera_ref": "lens_corrected"}
+            "iso_scale": 0.5 if full_frame else 1.0, "camera_ref": "lens_corrected",
+            "look_scale": 5 / 3}
 
 
 # How much of Lightroom's auto tone is used. Users found the full Lightroom
@@ -86,6 +91,10 @@ def camera_profile(info: PhotoInfo | None) -> dict:
 # RAWs against the camera JPEGs: contrast (L* spread) -3.2 -> -0.8 and black
 # point +2.1 -> -0.6 L*; the Lightroom deviation (33 pairs) goes from 5.9 to
 # 7.2 ΔE – still below the unedited photos (7.4) and the old one-click (9.7).
+# Version 3.5 (user's own Lightroom edits, see _recommend/look): letting
+# more of Lightroom's lift through (0.7/0.85/0.1) matched those edits only
+# slightly better (ΔE 6.0 instead of 6.4) but brought back the flat, lifted
+# look against the camera JPEGs (contrast -3.3 L*) – kept as before.
 AUTOTONE_SHADOWS = 0.4        # share of the shadow lift
 AUTOTONE_HIGHLIGHTS = 0.7     # share of the highlight compression
 AUTOTONE_KEEP_BLACK = True    # never lift the black point
@@ -417,7 +426,12 @@ def denoise_advice(f: dict) -> tuple[bool, float, str]:
     if iso_eff >= 800:
         strength = max(strength, min(1.0, 0.3 + iso_eff / 8000))
     if strength >= 0.25:
-        return True, strength, f"Rauschen erkannt (ISO {iso or '?'}, Rauschmaß {sigma * 1000:.1f})"
+        # How strong: compared with Lightroom's AI Denoise on the user's own
+        # α6700 photos (ISO 800–6400), the closest match was the full AI result
+        # – a blend at 80 % left ~20 % of the noise in flat areas (skin, walls)
+        # that Lightroom removes. Texture is kept by the "Details" setting.
+        strength = max(strength, 0.85 + 0.15 * float(np.clip((iso_eff - 800) / 2400, 0, 1)))
+        return True, min(strength, 1.0), f"Rauschen erkannt (ISO {iso or '?'}, Rauschmaß {sigma * 1000:.1f})"
     return False, max(strength, 0.3), f"kaum Rauschen (ISO {iso or '?'}, Rauschmaß {sigma * 1000:.1f})"
 
 
@@ -505,27 +519,31 @@ def _recommend(f: dict, scenes: list[tuple[str, float]], has_lens: bool) -> list
                  f"graue Flächen wirken {what} – Häkchen setzen, falls es kein gewollter Look ist"),
                 {"wb_temp": round(temp), "wb_tint": round(tint)}, enabled=auto))
 
-    # -- look per scene. Calibrated against Lightroom "Auto" (33 photos): the
-    # AI look at 0.6 plus the adaptive tone curve came closest; extra clarity
-    # and vibrance made photos harsher and more colourful than Lightroom
-    # (grid search: ΔE 5.9 without, 6.3-7.5 with). Scenes only nudge it.
-    look = {"enhance": True, "enhance_strength": 0.6, "local_contrast": 0.0, "vibrance": 0.0, "saturation": 0.0}
+    # -- look per scene. Calibrated against Lightroom "Auto" (33 photos) and,
+    # in version 3.5, the user's own Lightroom edits (120 α6700 photos, mostly
+    # indoor portraits): the AI look at 0.3 instead of 0.6 brought ΔE from 8.2
+    # to 6.4 (Lightroom pairs: 7.4 -> 5.8) – at 0.6 blacks were ~9 L* deeper and
+    # mid-tones brighter than in those edits. Extra clarity and vibrance made
+    # photos harsher and more colourful than Lightroom. Scenes only nudge it.
+    look = {"enhance": True, "enhance_strength": 0.3, "local_contrast": 0.0, "vibrance": 0.0, "saturation": 0.0}
     why = "ausgewogener Standard (abgestimmt auf Lightroom-Auto)"
     if landscape or arch:
         look.update(local_contrast=0.1 if arch else 0.05, vibrance=0.05)
         why = "Landschaft/Architektur: etwas mehr Klarheit"
     if portrait:
-        look.update(enhance_strength=0.5, saturation=-0.03)
+        look.update(enhance_strength=0.3, saturation=-0.03)
         why = "Porträt: weiche Haut, natürliche Farben"
     if night:
-        look.update(enhance_strength=0.5)
+        look.update(enhance_strength=0.25)
         why = "wenig Licht: zurückhaltend, damit kein Rauschen verstärkt wird"
     if sunset:
-        look.update(enhance_strength=0.7, vibrance=0.15)
+        look.update(enhance_strength=0.45, vibrance=0.15)
         why = "Sonnenuntergang: warme Farben betonen"
     if flat:
         look["local_contrast"] = max(look["local_contrast"], 0.1)
         why += "; flaues Bild: etwas mehr Klarheit"
+    look["enhance_strength"] = round(min(1.0, look["enhance_strength"] * f.get("profile", DEFAULT_PROFILE)
+                                         .get("look_scale", 1.0)), 2)
     recs.append(Recommendation("look", "KI-Look & Klarheit", why, look))
     # (the tone curve is added in analyze(), it needs the rendered look)
 

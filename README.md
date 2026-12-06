@@ -17,6 +17,7 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
   - KI-Gesichtserkennung (YuNet) und KI-Motiverkennung (IS-Net)
   - Himmelserkennung und Linienanalyse
 - **Empfohlene Korrekturen**: Belichtung (am Vordergrund gemessen), Weißabgleich, Look und Klarheit je nach Szene, Auto-Tonwerte (an Lightroom-Auto angelehnt, aber mit festem Schwarzpunkt und mehr Kontrast – ohne Grauschleier), Himmel abdunkeln oder kräftigen, Motiv bzw. Gesicht aufhellen oder betonen, Begradigen und Objektivkorrektur.
+- **Abgestimmt auf eigene Lightroom-Bearbeitungen**: Grundlage sind 120 α6700-Fotos mit Lightroom-XMP. Der KI-Look ist jetzt zurückhaltender (Sony 0,3, Canon 0,5 statt 0,6). Die Abweichung zu diesen Bearbeitungen sinkt von ΔE 8,2 auf 6,4, zu den 33 Lightroom-Auto-Paaren von 7,3 auf 5,9. Mit `tools/compare_lightroom_xmp.py <Ordner>` lässt sich das für eigene Ordner nachmessen.
 - **Stärke-Regler (0–100 %)**: Wie stark die Auto-Optimierung eingreift. Jede Korrektur und die Tonkurve werden anteilig angewendet, auch nachträglich. Der Wert gilt auch für die Stapelverarbeitung (`RawKI-cli --auto --auto-staerke 60`).
 - **Auch für viele Fotos**: Im Rechtsklick-Menü der Galerie, als Option „Neue Fotos automatisch optimieren“ oder per `RawKI-cli --auto`.
 - **Abgestimmt auf echte Fotos**: Die Regeln sind an knapp 300 Beispiel-RAWs aus 25 Sony-Kameras abgestimmt, darunter die frei lizenzierten Beispieldateien von raw.pixls.us (CC0). Ergebnisse daraus:
@@ -30,7 +31,8 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
 **Bildbearbeitung**
 - **KI-Entrauschen** mit [SCUNet](https://github.com/cszn/SCUNet), einem Netz, das auf echtes Kamerarauschen trainiert ist (Bereich *Details*):
   - **Luminanz** und **Farbe** getrennt: Helligkeitsrauschen (Körnigkeit) und Farbrauschen (bunte Flecken) lassen sich unabhängig einstellen.
-  - **Details**: Holt feine Strukturen wie Haare, Laub und Stoff zurück; flache Flächen wie Himmel bleiben glatt. Gemessen mit künstlichem Sensorrauschen auf einer ISO-100-Aufnahme: +0,3 dB bei ISO-1600-Rauschen (Standard 20 %).
+  - **Details**: Holt feine Strukturen wie Haare, Laub und Stoff zurück; flache Flächen wie Himmel bleiben glatt. Gemessen mit künstlichem Sensorrauschen auf einer ISO-100-Aufnahme: +0,3 dB bei ISO-1600-Rauschen (Standard 20 %). Bei starkem Rauschen (ab etwa ISO 3200) wird die Wirkung automatisch zurückgenommen, sonst käme Rauschen zurück. Das ergab der Vergleich mit Lightroom-Entrauschen an sieben eigenen Fotos.
+  - **Vorschlag**: Wenn sich Entrauschen lohnt, schlägt die Analyse 85–100 % vor. Mit weniger blieb in glatten Flächen wie Haut und Wänden sichtbar Rauschen, das Lightroom entfernt.
   - **Himmel/Motiv** (maskenbasiert): Himmel und Hintergrund werden stärker entrauscht, das Motiv schonender.
   - **RAW-Vorentrauschen** direkt auf den Sensordaten vor dem Demosaicing (Varianzstabilisierung + Wavelets, Rauschmodell aus dem Foto selbst). Ohne KI-Modell bringt es gemessen rund +1 dB und wird dann automatisch leicht zugeschaltet. Vor dem KI-Entrauschen kostete es 0,3–2 dB, deshalb ist es dort ein optionaler Regler.
   - **Schnelle Vorschau**: Die Gesamtansicht zeigt das Entrauschen als Näherung in unter einer Sekunde. Die KI rechnet nur den sichtbaren Ausschnitt der 100 %-Ansicht, das ganze Foto erst beim Export.
@@ -64,7 +66,10 @@ RAW KI erkennt, was auf dem Foto zu sehen ist, und wendet die passenden Korrektu
 - **Rückgängig/Wiederholen** in beliebig vielen Schritten.
 - **Austausch mit Lightroom über XMP**:
   - **Speichern**: *Datei → Einstellungen als XMP speichern* oder als Option beim Export. Lightroom bzw. Camera Raw übernimmt Belichtung, Gradationskurve, Klarheit, Dynamik, Sättigung, Freistellen/Begradigen, Objektivprofil, Rauschreduzierung, Schärfen, Korn und Sterne. In Lightroom dazu *Metadaten → Metadaten aus Datei lesen* wählen.
-  - **Importieren**: *Datei → XMP aus Lightroom importieren* liest dieselben Werte. Kontrast, Lichter, Tiefen, Weiß und Schwarz werden dabei in die Gradationskurve umgerechnet.
+  - **Importieren**: *Datei → XMP aus Lightroom importieren* liest dieselben Werte, auch Lightroom-XMPs ab Version 15 mit KI-Entrauschen.
+    - Kontrast, Lichter, Tiefen, Weiß und Schwarz werden in eine Gradationskurve umgerechnet. Die Umrechnung ist an 33 echten Lightroom-Exporten angepasst: Die Farbabweichung zum Lightroom-Ergebnis sinkt von ΔE 6,3 auf 4,3 (4,6 bei Kreuzvalidierung).
+    - Lightroom-„Entrauschen“ (KI) schaltet das KI-Entrauschen mit 100 % ein. Gemessen an Lightroom-Ergebnissen deiner Fotos entspricht das am ehesten Lightrooms Stärke.
+    - Der KI-Look wird beim Import ausgeschaltet, damit die Töne nicht doppelt bearbeitet werden.
   - Nicht übertragen werden der Weißabgleich in Kelvin (RAW KI arbeitet relativ zum Kamera-Weißabgleich), lokale Korrekturen, HSL und Farbprofile.
   - Eine vorhandene Lightroom-XMP wird ergänzt statt ersetzt, und das Original bleibt als `.xmp.bak` erhalten. Alle RAW-KI-Werte stehen zusätzlich exakt in der XMP.
 - **Presets**: Natürlich, Kräftig, High-ISO/Nacht, Landschaft, Porträt, Schwarzweiß und eigene. Ein Preset lässt sich als Standard für neue Fotos festlegen.
@@ -184,7 +189,8 @@ raw_ki/denoise.py      KI-Entrauschen in Kacheln (ONNX Runtime, GPU mit CPU-Fall
                        Details, Maskengewichtung, Schärfen, Korn, schnelle Vorschau-Näherung
 raw_ki/rawdenoise.py   Vorentrauschen der Bayer-Sensordaten vor dem Demosaicing
 raw_ki/history.py      Verlauf und Schnappschüsse
-raw_ki/xmp.py          XMP-Austausch mit Lightroom/Camera Raw
+raw_ki/xmp.py          XMP-Austausch mit Lightroom/Camera Raw (inkl. Umrechnungsmodell der Tonregler)
+tools/compare_lightroom_xmp.py  Auto-Optimierung gegen eigene Lightroom-XMPs vergleichen
 raw_ki/enhance.py      KI-3D-LUT, Klarheit, Dynamik
 raw_ki/pipeline.py     Gesamter Ablauf und Export
 raw_ki/settings.py     Einstellungen pro Foto, Presets, Sidecar-Dateien

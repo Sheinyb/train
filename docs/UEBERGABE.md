@@ -1,7 +1,7 @@
 # Übergabe: RAW KI – Weiterarbeit in einer lokalen Sitzung
 
 ## Projekt
-Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.4.0).
+Repository `Sheinyb/train`, Branch `claude/sony-alpha-denoise-app-pxkoru` (Version 3.5.0).
 Desktop-App für **Windows und macOS** (eine Codebasis, Python 3.12 + PySide6), die Sony-Alpha-RAWs
 (Ziel: α6700, `.ARW`) mit lokaler KI entrauscht, automatisch verbessert und exportiert.
 Ausführliche Doku: `README.md`.
@@ -96,6 +96,44 @@ Ausführliche Doku: `README.md`.
 - **Weniger Schleier**: Auto-Tonkurve gedämpft (`AUTOTONE_SHADOWS` 0,4, `AUTOTONE_HIGHLIGHTS` 0,7, Schwarzpunkt fest,
   `AUTOTONE_CONTRAST` 0,2). Gegen Kamera-JPEGs: Kontrast −3,2 → −0,8 L*, Schwarzpunkt +2,1 → −0,6 L*;
   Lightroom-Abweichung 5,96 → 7,29 ΔE (unbearbeitet 7,43, alte Ein-Klick-Version 9,7).
+
+## Version 3.5.0 – Abgleich mit den eigenen Lightroom-Bearbeitungen (`D:\Fotos 2026`)
+- **Daten**: 561 ARWs, 374 Lightroom-XMPs (Lightroom 15.4).
+  - Die Werte sind fast alle Lightroom-Auto (Kontrast 4–7, Dynamik +15), dazu KI-Entrauschen bei 368 Fotos.
+  - 360 `.acr`-Dateien enthalten Lightrooms entrauschtes Bild als JPEG-XL-TIFF ab Offset 0x70 (Kamera-RGB, gamma-kodiert).
+  - Lesbar mit `tifffile` + `imagecodecs`; Abgleich mit der ARW ohne Versatz.
+  - Fotos meist ISO 1600–6400, Innenräume und Porträts. Keine Fotos ins Repo!
+- **XMP-Import** (`raw_ki/xmp.py`):
+  - Nur die oberste rdf:Description gilt, denn Profile, Filter und Masken bringen eigene Werte mit.
+  - Der Denoise-Filter wird als `lr:Denoise` erkannt → KI-Entrauschen 100 %.
+  - Tonregler über `LR_BANDS`: je Regler ein Band aus Amplitude, Zentrum und Breite, per least squares an Pro-Foto-Optimalkurven der 33 JPG-Paare gefittet.
+    - LOO ΔE 4,6 gegenüber 5,4 (nur Belichtung) und 6,3 (alte Handschätzung).
+    - Beste globale Kurve je Foto: 2,3.
+  - Kontrast hat in den Daten kaum variiert und ist von Hand gesetzt (0,5).
+  - Beim Import aus Lightroom wird `enhance` ausgeschaltet.
+- **Grundhelligkeit**: Ein Vergleich mit den DNG-Vorschauen war nicht möglich, die Vorschauen sind abweichend beschnitten bzw. nicht neutral.
+  - Annahme aus 3.2: Lightroom-Neutral ≈ Kamera-JPEG.
+  - Zugriff auf `D:\Fotos 2025` (mögliche ARWs zu den JPG-Paaren) wurde vom Rechte-System abgelehnt; der Nutzer kann ihn freigeben.
+- **Auto-Optimierung**: 120 Fotos gecacht und mit dem XMP-Importmodell eine Lightroom-Referenz gebaut (Kamera-JPEG-Helligkeit + Lightroom-Regler).
+  - Ergebnis: Unsere Helligkeit stimmt (EV −0,04), aber der KI-Look 0,6 machte Schwarz ~9 L* tiefer und Mitten heller.
+  - Gitter über KI-Look-Stärke und Autotone-Dämpfung:
+
+    | Variante | Eigene Bearbeitungen | 33 LR-Paare |
+    |---|---|---|
+    | Bisher (Look 0,6, Dämpfung 0,4/0,7/Kontrast 0,2) | 8,2 | 7,4 |
+    | Look 0,3, Dämpfung wie bisher (**übernommen**) | 6,4 | 5,8 |
+    | Look 0,3, mehr Lightroom-Anhebung 0,7/0,85/0,1 | 6,0 | 5,3 |
+
+  - Die letzte Variante war gegen die Kamera-JPEGs wieder flau (Kontrast −3,3 L*), also die „Schleier“-Rückmeldung aus 3.2 – verworfen.
+  - Szenenwerte: Porträt 0,3, Nacht 0,25, Sonnenuntergang 0,45. Canon-Profil `look_scale` 5/3 (→ 0,5), sonst Schwarz +3,4 L* über dem Kamera-JPEG.
+  - Gegen Kamera-JPEGs: Sony ΔE 8,8 → 7,9, |EV| 0,56 → 0,38; Canon ΔE 11,7 → 11,3. `calibrate_lightroom.py`: ΔE 7,26 → 5,90.
+  - Neues Werkzeug `tools/compare_lightroom_xmp.py`.
+- **Entrauschen**: 7 Fotos (ISO 100–6400) gegen Lightroom-Denoise verglichen, jeweils ein Ausschnitt mit Struktur und ein glatter.
+  - Lightroom in unseren Farbraum gebracht: Kanal-Mapping ACR ↔ Kamera-linear, dann 3×3-Matrix.
+  - Am nächsten kommt KI-Stärke 100 %. Bei 80–90 % bleiben 10–20 % Rauschen in glatten Flächen.
+  - „Details“ hilft bei wenig Rauschen und schadet bei viel Rauschen → `denoise.detail_weight(σ)`.
+  - Der Vorschlag in `denoise_advice` liegt jetzt bei 0,85–1,0.
+  - Skripte nicht im Repo (`/home/claude/xc`, `/home/claude/f26`).
 
 ## Version 3.4.0 – Vorschläge aus der 3.3.0-Rückmeldung umgesetzt
 - **Entrauschen** (`raw_ki/denoise.py`, `pipeline.denoise_finish`), neue Felder in `Settings`

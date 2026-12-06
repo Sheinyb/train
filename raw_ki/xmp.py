@@ -15,8 +15,9 @@ into it (a copy ``.xmp.bak`` of the original is kept once).
 
 Reading (``read_xmp``) takes RAW KI's own values if present; otherwise it
 converts Lightroom's: Exposure, Contrast/Highlights/Shadows/Whites/Blacks
-(approximated with the tone curve), point curve, Clarity, Vibrance,
-Saturation, crop, lens profile, noise reduction, sharpening, grain, rating.
+(as a tone curve fitted to real Lightroom exports), point curve, Clarity,
+Vibrance, Saturation, crop, lens profile, noise reduction including the AI
+"Denoise" filter, sharpening, grain, rating.
 
 Not transferred: Lightroom's absolute white balance in Kelvin (RAW KI works
 relative to the camera white balance), local adjustments/masks, HSL, colour
@@ -213,12 +214,18 @@ def _num(d: dict, key: str, default=None):
 
 
 def _parse(path: Path) -> tuple[dict, list | None, int]:
-    """(crs/rawki values, point curve, rating) from an XMP file."""
+    """(crs/rawki values, point curve, rating) from an XMP file.
+
+    Only the top-level descriptions are read: nested ones (profiles/looks,
+    filters, masks) carry values of their own that must not overwrite the
+    photo's sliders. Lightroom's AI "Denoise" is such a nested filter; it is
+    reported as ``lr:Denoise``."""
     root = ET.parse(path).getroot()
     vals: dict[str, str] = {}
     curve = None
-    rating = 0
-    for desc in root.iter(f"{_RDF}Description"):
+    rdf = root if root.tag == f"{_RDF}RDF" else root.find(f"{_RDF}RDF")
+    tops = rdf.findall(f"{_RDF}Description") if rdf is not None else []
+    for desc in tops:
         for k, v in desc.attrib.items():
             for pre, key in ((_CRS, "crs:"), (_RAWKI, "rawki:"), (_XMP, "xmp:")):
                 if k.startswith(pre):
@@ -234,48 +241,76 @@ def _parse(path: Path) -> tuple[dict, list | None, int]:
                             if m:
                                 pts.append((float(m.group(1)), float(m.group(2))))
                         curve = pts or None
-                    elif el.text and el.text.strip():
+                    elif len(el) == 0 and el.text and el.text.strip():
                         vals[key + name] = el.text.strip()
+    for d in root.iter(f"{_RDF}Description"):          # AI Denoise filter (Lightroom 12.3+)
+        title = d.get(_CRS + "Title", "")
+        if "Denoise" in title or (d.get(_CRS + "Name") == "Enhance" and "Denoise" in title):
+            vals["lr:Denoise"] = "1"
     r = _num(vals, "xmp:Rating", 0)
     rating = int(max(-1, min(5, r))) if r is not None else 0
     return vals, curve, rating
 
 
+# Lightroom's tone sliders as one global tone curve (sRGB 0..1).
+# Each slider moves a band of tones; amplitudes, centres and widths were
+# fitted to 33 pairs of Lightroom exports (unedited / Auto) of α6700 photos:
+# applied to the unedited export, the curve brings the mean colour difference
+# to the Auto export from ΔE 5.4 (exposure only) to 4.6 (leave-one-out; the
+# best possible global curve per photo reaches 2.3, the rest is Lightroom's
+# local tone mapping). Contrast hardly varied in the data and is set by hand.
+#              amplitude, centre, width
+LR_BANDS = {
+    "Contrast2012": (0.50, None, None),
+    "Highlights2012": (0.172, 0.878, 0.311),
+    "Shadows2012": (0.150, 0.178, 0.214),
+    "Whites2012": (0.344, 0.752, 0.300),
+    "Blacks2012": (0.186, 0.177, 0.300),
+}
+LR_CURVE_X = (0.0, 0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95, 1.0)
+
+
+def lightroom_tone_offset(vals: dict, x):
+    """Change of the tone value ``x`` (sRGB 0..1, array) by the Lightroom sliders."""
+    import numpy as np
+
+    x = np.asarray(x, dtype=np.float64)
+    edge = np.sqrt(np.clip(4 * x * (1 - x), 0, 1))
+    out = np.zeros_like(x)
+    for key, (amp, c, w) in LR_BANDS.items():
+        v = _num(vals, "crs:" + key, 0.0) / 100
+        if not v:
+            continue
+        if c is None:                                   # contrast: S-curve around the middle
+            shape = (x - 0.5) * 4 * x * (1 - x)
+        else:
+            shape = np.exp(-((x - c) / w) ** 2)
+            if key == "Whites2012":
+                shape = shape * np.clip((1 - x) * 8, 0, 1)
+            elif key == "Blacks2012":
+                shape = shape * np.clip(x * 8, 0, 1)
+            else:
+                shape = shape * edge
+        out += amp * v * shape
+    return out
+
+
 def _parametric_curve(vals: dict, point_curve) -> tuple | None:
-    """Approximate Lightroom's Contrast/Highlights/Shadows/Whites/Blacks and
-    its point curve with one RAW KI tone curve (sRGB 0..1)."""
-    c = _num(vals, "crs:Contrast2012", 0.0) / 100
-    hi = _num(vals, "crs:Highlights2012", 0.0) / 100
-    sh = _num(vals, "crs:Shadows2012", 0.0) / 100
-    wh = _num(vals, "crs:Whites2012", 0.0) / 100
-    bl = _num(vals, "crs:Blacks2012", 0.0) / 100
-    xs = [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]
-    ys = list(xs)
-    ys[2] -= 0.05 * c
-    ys[4] += 0.05 * c
-    ys[1] -= 0.02 * c
-    ys[5] += 0.02 * c
-    ys[4] += 0.07 * hi
-    ys[5] += 0.04 * hi
-    ys[3] += 0.02 * (hi + sh)
-    ys[2] += 0.07 * sh
-    ys[1] += 0.05 * sh
-    ys[5] += 0.04 * wh
-    ys[6] = 1.0 + 0.06 * min(wh, 0.0)
-    ys[1] += 0.03 * bl
-    ys[0] = 0.04 * max(bl, 0.0)
-    ys = [min(max(y, 0.0), 1.0) for y in ys]
+    """Lightroom's Contrast/Highlights/Shadows/Whites/Blacks and its point
+    curve as one RAW KI tone curve."""
+    import numpy as np
+
+    xs = np.asarray(LR_CURVE_X)
+    ys = np.clip(xs + lightroom_tone_offset(vals, xs), 0, 1)
     if point_curve:
         pxs = [p[0] / 255 for p in point_curve]
         pys = [p[1] / 255 for p in point_curve]
         if len(pxs) >= 2 and not all(abs(a - b) < 1e-3 for a, b in zip(pxs, pys)):
-            import numpy as np
-
-            ys = [float(np.interp(y, pxs, pys)) for y in ys]
-    # keep it monotonic
-    for i in range(1, len(ys)):
-        ys[i] = max(ys[i], ys[i - 1])
-    return valid_curve(list(zip(xs, ys)))
+            ys = np.interp(ys, pxs, pys)
+    ys = np.maximum.accumulate(ys)
+    if np.all(np.abs(ys - xs) < 1e-3):
+        return None
+    return valid_curve([(float(a), float(b)) for a, b in zip(xs, ys)])
 
 
 def settings_from_lightroom(vals: dict, curve, base: Settings | None = None) -> Settings:
@@ -289,12 +324,20 @@ def settings_from_lightroom(vals: dict, curve, base: Settings | None = None) -> 
     if "crs:Saturation" in vals:
         s.saturation = _num(vals, "crs:Saturation", 0.0) / 100
     s.curve = _parametric_curve(vals, curve)
+    # Lightroom has no AI look: with it on top, the tones would be edited twice
+    s.enhance = False
     if "crs:LensProfileEnable" in vals:
         s.lens_enabled = str(vals["crs:LensProfileEnable"]).strip() in ("1", "True", "true")
     if "crs:AutoLateralCA" in vals:
         s.lens_ca = str(vals["crs:AutoLateralCA"]).strip() in ("1", "True", "true")
     lum = _num(vals, "crs:LuminanceSmoothing", 0.0)
-    if lum > 0:
+    if vals.get("lr:Denoise"):
+        # Lightroom's AI Denoise: measured on ISO-5000 α6700 photos it leaves
+        # about as much noise as RAW KI's AI at 95–100 % (see docs/UEBERGABE.md)
+        s.denoise = True
+        s.denoise_strength = 1.0
+        s.denoise_color = 1.0
+    elif lum > 0:
         s.denoise = True
         s.denoise_strength = min(1.0, lum / 50)
         s.denoise_color = min(1.0, _num(vals, "crs:ColorNoiseReduction", LR_COLOR_NR_DEFAULT) / 50)

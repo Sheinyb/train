@@ -100,7 +100,7 @@ def test_sony_keeps_default_profile():
     for info in (None, PhotoInfo(make="SONY", model="ILCE-6700"), PhotoInfo(make="", model="")):
         assert autoopt.camera_profile(info) is autoopt.DEFAULT_PROFILE
     assert autoopt.DEFAULT_PROFILE == {"name": "Sony/Standard", "ev_min": -1.5, "iso_scale": 1.0,
-                                       "camera_ref": "neutral"}
+                                       "camera_ref": "neutral", "look_scale": 1.0}
 
 
 def test_canon_profile():

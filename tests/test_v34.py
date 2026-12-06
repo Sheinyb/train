@@ -237,14 +237,51 @@ def test_xmp_import_from_lightroom_and_merge(tmp_path):
     assert s.denoise and s.denoise_strength == pytest.approx(0.6) and s.sharpen == pytest.approx(0.5)
     assert s.grain == pytest.approx(0.2) and s.angle == pytest.approx(-1.2)
     assert s.crop == pytest.approx((0.05, 0.02, 0.9, 0.88))
-    ys = dict(s.curve)
-    assert ys[0.25] > 0.25 and ys[0.75] < 0.80          # shadows up, highlights down (+ point curve)
+    import numpy as np
+    xs, ys = zip(*s.curve)
+    assert np.interp(0.15, xs, ys) > 0.15                # shadows up
+    assert np.interp(0.85, xs, ys) < 0.85 + 0.02         # highlights held back (point curve lifts a bit)
+    assert not s.enhance                                 # Lightroom look: no AI look on top
     # writing back keeps Lightroom's other metadata and a backup of the original
     write_xmp(photo, s, rating)
     text = (tmp_path / "DSC0002.xmp").read_text("utf-8")
     assert "Fotograf" in text and 'crs:Temperature="5600"' in text
     assert (tmp_path / "DSC0002.xmp.bak").read_text("utf-8") == LR_XMP
     assert read_xmp(photo)[2] == "rawki"
+
+
+def test_xmp_lightroom_ai_denoise_and_nested_values(tmp_path):
+    """Real Lightroom 15.x XMP: Denoise is a nested filter, profiles carry
+    their own values that must not overwrite the photo's sliders."""
+    from raw_ki.xmp import read_xmp
+
+    xmp = """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Exposure2012="+0.46" crs:Highlights2012="-74" crs:Shadows2012="+57" crs:LuminanceSmoothing="0">
+   <crs:Look><rdf:Description crs:Name="Adobe Color"><crs:Parameters>
+     <rdf:Description crs:Exposure2012="+2.00" crs:Highlights2012="+100"/></crs:Parameters></rdf:Description></crs:Look>
+   <crs:FilterList rdf:parseType="Resource"><crs:Filters><rdf:Seq><rdf:li>
+     <rdf:Description crs:Name="Enhance" crs:Title="$$$/CRaw/Filter/Title/Denoise=Denoise" crs:FilterID="1"/>
+   </rdf:li></rdf:Seq></crs:Filters></crs:FilterList>
+  </rdf:Description></rdf:RDF></x:xmpmeta>"""
+    (tmp_path / "a.xmp").write_text(xmp, "utf-8")
+    s, _, src = read_xmp(tmp_path / "a.ARW")
+    assert src == "lightroom" and s.exposure == pytest.approx(0.46)
+    assert s.denoise and s.denoise_strength == 1.0
+
+
+def test_lightroom_tone_model_directions():
+    import numpy as np
+
+    from raw_ki.xmp import lightroom_tone_offset
+
+    x = np.array([0.1, 0.25, 0.5, 0.75, 0.9])
+    assert lightroom_tone_offset({"crs:Shadows2012": "+60"}, x)[1] > 0.04
+    assert lightroom_tone_offset({"crs:Highlights2012": "-60"}, x)[4] < -0.05
+    assert lightroom_tone_offset({"crs:Blacks2012": "-30"}, x)[0] < 0
+    assert lightroom_tone_offset({"crs:Whites2012": "+30"}, x)[3] > 0
+    c = lightroom_tone_offset({"crs:Contrast2012": "+50"}, x)
+    assert c[1] < 0 < c[3] and abs(c[2]) < 1e-9
 
 
 def test_cli_slider_options_and_xmp(tmp_path):
@@ -302,3 +339,29 @@ def test_sunset_clouds_belong_to_the_sky():
     img[50:90, 40:200] = [1.0, 0.6, 0.25]            # lit orange cloud inside the sky
     m = masks.sky_mask(img, ev=11.0)
     assert m[60:80, 60:180].mean() > 0.8
+
+
+# --------------------------------------------------------------- 3.5: calibrated on the user's Lightroom edits
+def test_detail_fades_out_with_strong_noise():
+    assert denoise.detail_weight(0.002) == 1.0
+    assert denoise.detail_weight(0.008) == pytest.approx(0.5)
+    assert denoise.detail_weight(0.02) == pytest.approx(0.15)
+
+
+def test_denoise_suggestion_is_strong_when_needed():
+    from raw_ki import autoopt
+
+    need, strength, _ = autoopt.denoise_advice({"noise": 0.004, "iso": 1600})
+    assert need and strength >= 0.85
+    need, strength, _ = autoopt.denoise_advice({"noise": 0.006, "iso": 6400})
+    assert need and strength == 1.0
+    need, _, _ = autoopt.denoise_advice({"noise": 0.0012, "iso": 100})
+    assert not need
+
+
+def test_canon_look_is_scaled():
+    from raw_ki import autoopt
+    from raw_ki.metadata import PhotoInfo
+
+    assert autoopt.camera_profile(PhotoInfo(make="Canon", model="Canon EOS R8"))["look_scale"] > 1
+    assert autoopt.DEFAULT_PROFILE["look_scale"] == 1.0
